@@ -11,8 +11,9 @@
     "@trimly/cache": "workspace:*",
     "@trimly/db": "workspace:*",
     "@trimly/logger": "workspace:*",
+    "@trimly/queue": "workspace:*",
     "@trimly/types": "workspace:*",
-    "@trimly/queue": "workspace:*"
+    "bcryptjs": "3.0.3",
+    "jsonwebtoken": "9.0.3"
   }
 }
-

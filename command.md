@@ -41,10 +41,14 @@
 ## Authentication usage
 - API auth is controlled by:
   - `AUTH_ENABLED=true|false`
-  - `API_KEYS=key1,key2,...`
-- Send key in either:
-  - `x-api-key: <key>`
-  - `Authorization: Bearer <key>`
+  - `JWT_SECRET=<strong-random-secret>`
+  - `JWT_EXPIRES_IN=1h`
+- Auth endpoints:
+  - `POST /api/v1/auth/signup`
+  - `POST /api/v1/auth/login`
+  - `GET /api/v1/auth/me`
+- Send bearer token:
+  - `Authorization: Bearer <jwt>`
 - Protected endpoints:
   - `POST /api/v1/shorten`
   - `GET /api/v1/stats/{shortCode}`
@@ -52,5 +56,5 @@
 
 ## Frontend
 - Open: `http://localhost:8080/app`
-- Use API key from `.env` (`dev-secret-key` by default)
+- Sign up / login from the app, token is stored in browser localStorage
 

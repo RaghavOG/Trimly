@@ -4,14 +4,37 @@ async function sleep(ms) {
 
 async function main() {
   const baseUrl = process.env.BASE_URL || "http://localhost:8080";
-  const apiKey = process.env.API_KEY || "dev-secret-key";
+  const email = process.env.TEST_USER_EMAIL || "dev@example.com";
+  const password = process.env.TEST_USER_PASSWORD || "devpassword123";
+
+  console.log("0) Login/Signup...");
+  let accessToken = "";
+  let loginResp = await fetch(`${baseUrl}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!loginResp.ok) {
+    const signupResp = await fetch(`${baseUrl}/api/v1/auth/signup`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password }),
+    });
+    if (!signupResp.ok) throw new Error(`auth failed: HTTP ${signupResp.status}`);
+    const signup = await signupResp.json();
+    accessToken = signup.accessToken;
+  } else {
+    const login = await loginResp.json();
+    accessToken = login.accessToken;
+  }
+  if (!accessToken) throw new Error("auth failed: missing access token");
 
   console.log("1) Creating short URL...");
   const createResp = await fetch(`${baseUrl}/api/v1/shorten`, {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-api-key": apiKey,
+      authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify({ longUrl: "https://example.com" }),
   });
@@ -38,7 +61,7 @@ async function main() {
     await sleep(2000);
     // eslint-disable-next-line no-await-in-loop
     const statsResp = await fetch(`${baseUrl}/api/v1/stats/${shortCode}`, {
-      headers: { "x-api-key": apiKey },
+      headers: { authorization: `Bearer ${accessToken}` },
     });
     // eslint-disable-next-line no-await-in-loop
     const stats = await statsResp.json();

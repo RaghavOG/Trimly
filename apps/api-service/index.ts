@@ -1,7 +1,18 @@
 import http from "node:http";
 import { URL } from "node:url";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
 import { logger } from "@trimly/logger";
-import { initDb, insertUrlMapping, disableUrlMapping, pingDb } from "@trimly/db";
+import {
+  initDb,
+  insertUrlMapping,
+  disableUrlMappingForUser,
+  pingDb,
+  getClickStatsForUser,
+  createUser,
+  findUserByEmail,
+  findUserById,
+} from "@trimly/db";
 import { setString, delKey, pingRedis } from "@trimly/cache";
 
 const PORT = Number(process.env.PORT ?? "3001");
@@ -10,13 +21,8 @@ const BASE_URL = process.env.BASE_URL ?? "http://localhost:80";
 const REDIRECT_READY_URL = process.env.REDIRECT_READY_URL ?? "http://redirect-service:3002/readyz";
 const ANALYTICS_READY_URL = process.env.ANALYTICS_READY_URL ?? "http://analytics-service:3004/readyz";
 const ID_READY_URL = process.env.ID_READY_URL ?? "http://id-service:3003/readyz";
-const AUTH_ENABLED = (process.env.AUTH_ENABLED ?? "false").toLowerCase() === "true";
-const API_KEYS = new Set(
-  (process.env.API_KEYS ?? "")
-    .split(",")
-    .map((x) => x.trim())
-    .filter(Boolean)
-);
+const JWT_SECRET = process.env.JWT_SECRET ?? "dev-insecure-jwt-secret";
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN ?? "1h";
 
 const SHORTCODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -39,10 +45,7 @@ function sendHtml(res: http.ServerResponse, statusCode: number, html: string) {
   res.end(html);
 }
 
-function getApiKeyFromRequest(req: http.IncomingMessage): string | null {
-  const rawHeader = req.headers["x-api-key"];
-  if (typeof rawHeader === "string" && rawHeader.trim()) return rawHeader.trim();
-
+function getBearerToken(req: http.IncomingMessage): string | null {
   const auth = req.headers.authorization;
   if (typeof auth === "string" && auth.startsWith("Bearer ")) {
     const token = auth.slice("Bearer ".length).trim();
@@ -51,15 +54,33 @@ function getApiKeyFromRequest(req: http.IncomingMessage): string | null {
   return null;
 }
 
-function requireAuth(req: http.IncomingMessage): { ok: true } | { ok: false; statusCode: number; message: string } {
-  if (!AUTH_ENABLED) return { ok: true };
-  if (API_KEYS.size === 0) {
-    return { ok: false, statusCode: 500, message: "AUTH_ENABLED=true but API_KEYS is empty" };
+type AuthUser = { userId: string; email: string };
+
+function issueAccessToken(user: AuthUser) {
+  return jwt.sign(
+    {
+      sub: user.userId,
+      email: user.email,
+    },
+    JWT_SECRET,
+    { expiresIn: JWT_EXPIRES_IN as any }
+  );
+}
+
+function requireAuth(req: http.IncomingMessage): { ok: true; user: AuthUser } | { ok: false; statusCode: number; message: string } {
+  const token = getBearerToken(req);
+  if (!token) return { ok: false, statusCode: 401, message: "missing bearer token" };
+  try {
+    const payload = jwt.verify(token, JWT_SECRET) as any;
+    const userId = String(payload?.sub ?? "");
+    const email = String(payload?.email ?? "");
+    if (!userId || !email) {
+      return { ok: false, statusCode: 401, message: "invalid token payload" };
+    }
+    return { ok: true, user: { userId, email } };
+  } catch {
+    return { ok: false, statusCode: 401, message: "invalid or expired token" };
   }
-  const key = getApiKeyFromRequest(req);
-  if (!key) return { ok: false, statusCode: 401, message: "missing api key" };
-  if (!API_KEYS.has(key)) return { ok: false, statusCode: 403, message: "invalid api key" };
-  return { ok: true };
 }
 
 function readJson(req: http.IncomingMessage): Promise<unknown> {
@@ -239,9 +260,16 @@ function appPageHtml() {
   <p class="muted">Create short URL, open redirect, fetch stats, and run health checks.</p>
 
   <div class="card">
-    <label>API Key (x-api-key)</label>
-    <input id="apiKey" placeholder="dev-secret-key" />
-    <div class="muted">If auth is disabled, this can be empty.</div>
+    <label>Email</label>
+    <input id="email" placeholder="you@example.com" />
+    <label>Password</label>
+    <input id="password" type="password" placeholder="at least 8 chars" />
+    <div class="row">
+      <button id="signupBtn">Sign Up</button>
+      <button id="loginBtn">Login</button>
+      <button id="meBtn">Who Am I</button>
+    </div>
+    <p id="authResult" class="muted"></p>
   </div>
 
   <div class="card">
@@ -260,17 +288,46 @@ function appPageHtml() {
 
   <script>
     let latestShortCode = "";
-    const apiKey = document.getElementById("apiKey");
+    const email = document.getElementById("email");
+    const password = document.getElementById("password");
+    const authResult = document.getElementById("authResult");
     const longUrl = document.getElementById("longUrl");
     const customAlias = document.getElementById("customAlias");
     const result = document.getElementById("result");
+    let accessToken = localStorage.getItem("trimly_access_token") || "";
 
     function headers() {
       const h = { "content-type": "application/json" };
-      const key = apiKey.value.trim();
-      if (key) h["x-api-key"] = key;
+      if (accessToken) h["authorization"] = "Bearer " + accessToken;
       return h;
     }
+
+    async function authCall(path) {
+      const resp = await fetch(path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          email: email.value.trim(),
+          password: password.value,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        authResult.textContent = "Auth failed: " + JSON.stringify(data);
+        return;
+      }
+      accessToken = data.accessToken || "";
+      if (accessToken) localStorage.setItem("trimly_access_token", accessToken);
+      authResult.textContent = "Logged in as " + (data.user?.email || "unknown");
+    }
+
+    document.getElementById("signupBtn").addEventListener("click", async () => authCall("/api/v1/auth/signup"));
+    document.getElementById("loginBtn").addEventListener("click", async () => authCall("/api/v1/auth/login"));
+    document.getElementById("meBtn").addEventListener("click", async () => {
+      const resp = await fetch("/api/v1/auth/me", { headers: headers() });
+      const data = await resp.json().catch(() => ({}));
+      authResult.textContent = "Me: " + JSON.stringify(data);
+    });
 
     document.getElementById("shortenBtn").addEventListener("click", async () => {
       const body = { longUrl: longUrl.value.trim() };
@@ -316,6 +373,56 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/healthz") {
       return sendText(res, 200, "ok");
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/signup") {
+      const body = (await readJson(req)) as { email?: string; password?: string };
+      const email = body.email?.trim().toLowerCase() ?? "";
+      const password = body.password ?? "";
+      if (!email || !email.includes("@")) {
+        return sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid email" } });
+      }
+      if (password.length < 8) {
+        return sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "password too short" } });
+      }
+      const existing = await findUserByEmail(email);
+      if (existing) {
+        return sendJson(res, 409, { error: { code: "CONFLICT", message: "email already registered" } });
+      }
+      const passwordHash = await bcrypt.hash(password, 10);
+      const user = await createUser(email, passwordHash);
+      const accessToken = issueAccessToken({ userId: user.id, email: user.email });
+      return sendJson(res, 201, {
+        accessToken,
+        user: { id: user.id, email: user.email },
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/login") {
+      const body = (await readJson(req)) as { email?: string; password?: string };
+      const email = body.email?.trim().toLowerCase() ?? "";
+      const password = body.password ?? "";
+      const user = await findUserByEmail(email);
+      if (!user) {
+        return sendJson(res, 401, { error: { code: "AUTH_ERROR", message: "invalid credentials" } });
+      }
+      const ok = await bcrypt.compare(password, user.passwordHash);
+      if (!ok) {
+        return sendJson(res, 401, { error: { code: "AUTH_ERROR", message: "invalid credentials" } });
+      }
+      const accessToken = issueAccessToken({ userId: user.id, email: user.email });
+      return sendJson(res, 200, {
+        accessToken,
+        user: { id: user.id, email: user.email },
+      });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/auth/me") {
+      const auth = requireAuth(req);
+      if (!auth.ok) return sendJson(res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      const user = await findUserById(auth.user.userId);
+      if (!user) return sendJson(res, 401, { error: { code: "AUTH_ERROR", message: "user not found" } });
+      return sendJson(res, 200, { user });
     }
 
     if (req.method === "GET" && url.pathname === "/readyz") {
@@ -379,6 +486,7 @@ const server = http.createServer(async (req, res) => {
           shortCode,
           longUrl,
           expiresAt: expiresAt ? expiresAt : null,
+          userId: auth.user.userId,
         });
       } catch (e: any) {
         // Postgres unique violation
@@ -411,11 +519,9 @@ const server = http.createServer(async (req, res) => {
 
       const shortCode = url.pathname.replace("/api/v1/stats/", "");
       if (!shortCode) return sendText(res, 400, "missing shortCode");
-      // Smoke: stats are served directly from Redis via analytics-service.
-      // We avoid adding another service dependency here; for now just show 0 if not present.
-      const cachedClicks = await fetch(`${process.env.ANALYTICS_URL ?? "http://analytics-service:3004"}/internal/stats/${shortCode}`).then((r) => r.json()).catch(() => null);
-      const clicks = cachedClicks?.clicks ? Number(cachedClicks.clicks) : 0;
-      return sendJson(res, 200, { shortCode, clicks });
+      const stats = await getClickStatsForUser(shortCode, auth.user.userId);
+      if (!stats) return sendText(res, 404, "not found");
+      return sendJson(res, 200, stats);
     }
 
     if (req.method === "DELETE" && url.pathname.startsWith("/api/v1/")) {
@@ -424,7 +530,8 @@ const server = http.createServer(async (req, res) => {
 
       const shortCode = url.pathname.replace("/api/v1/", "");
       if (!shortCode || !SHORTCODE_RE.test(shortCode)) return sendText(res, 400, "invalid shortCode");
-      await disableUrlMapping(shortCode);
+      const updated = await disableUrlMappingForUser(shortCode, auth.user.userId);
+      if (!updated) return sendText(res, 404, "not found");
       await delKey(`url:${shortCode}`).catch(() => {});
       res.writeHead(204);
       res.end();

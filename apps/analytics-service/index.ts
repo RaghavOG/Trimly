@@ -2,6 +2,7 @@ import http from "node:http";
 import { logger } from "@trimly/logger";
 import { incrClicks, getString, pingRedis } from "@trimly/cache";
 import { Kafka, type Consumer } from "kafkajs";
+import { initDb, pingDb, recordClickEvent } from "@trimly/db";
 
 const PORT = Number(process.env.PORT ?? "3004");
 const KAFKA_BROKERS = (process.env.KAFKA_BROKERS ?? "kafka:9092")
@@ -69,6 +70,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/readyz") {
       await pingRedis();
+      await pingDb();
       if (!kafkaConsumerReady) {
         return sendText(res, 503, "kafka consumer not ready");
       }
@@ -94,6 +96,11 @@ const server = http.createServer(async (req, res) => {
       if (!shortCode) return sendText(res, 400, "missing shortCode");
 
       await incrClicks(`clicks:${shortCode}`, 1);
+      await recordClickEvent({
+        eventId: `manual-${shortCode}-${Date.now()}`,
+        shortCode,
+        occurredAt: body.occurredAt ? new Date(body.occurredAt) : new Date(),
+      });
       return sendJson(res, 202, { ok: true });
     }
 
@@ -125,6 +132,11 @@ async function startKafkaConsumer() {
         const parsed = JSON.parse(value) as { shortCode?: string; occurredAt?: string };
         if (!parsed.shortCode) return;
         await incrClicks(`clicks:${parsed.shortCode}`, 1);
+        await recordClickEvent({
+          eventId: `${parsed.shortCode}-${message.offset}-${message.timestamp}`,
+          shortCode: parsed.shortCode,
+          occurredAt: parsed.occurredAt ? new Date(parsed.occurredAt) : new Date(),
+        });
       } catch (err) {
         logger.warn("analytics-service failed to parse click event", {
           err: logger.serializeError(err),
@@ -144,6 +156,7 @@ async function startKafkaConsumer() {
 server.listen(PORT, async () => {
   logger.info("analytics-service listening", { port: PORT });
   try {
+    await initDb();
     await startKafkaConsumer();
   } catch (err) {
     logger.error("analytics-service failed to start kafka consumer", {

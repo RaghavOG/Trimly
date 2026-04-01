@@ -9,14 +9,26 @@ function getRedisUrl() {
 }
 
 export async function getRedisClient(): Promise<RedisClientType> {
-  if (client) return client;
+  if (client && (client as any).isOpen) return client;
 
-  client = createClient({ url: getRedisUrl() });
-  client.on("error", () => {
+  const nextClient = createClient({
+    url: getRedisUrl(),
+    socket: {
+      connectTimeout: 1000,
+      reconnectStrategy: () => false,
+    },
+  });
+  nextClient.on("error", () => {
     // errors are surfaced via commands; keep process alive in smoke test
   });
-  await client.connect();
-  return client;
+  try {
+    await nextClient.connect();
+    client = nextClient;
+    return client;
+  } catch (err) {
+    client = null;
+    throw err;
+  }
 }
 
 export async function getString(key: string): Promise<string | null> {

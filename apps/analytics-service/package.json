@@ -10,7 +10,7 @@
   "dependencies": {
     "@trimly/cache": "workspace:*",
     "@trimly/logger": "workspace:*",
-    "@trimly/types": "workspace:*"
+    "@trimly/types": "workspace:*",
+    "kafkajs": "2.2.4"
   }
 }
-

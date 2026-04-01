@@ -25,8 +25,32 @@
 - redis: `docker compose logs -f redis`
 
 ## Health check (end-to-end readiness)
-- Windows PowerShell: `powershell -ExecutionPolicy Bypass -File scripts/health-check.ps1`
+- Node.js: `node scripts/health-check.js`
 
 ## Smoke test (create -> redirect -> stats)
-- Windows PowerShell: `powershell -ExecutionPolicy Bypass -File scripts/smoke-test.ps1`
+- Node.js: `node scripts/smoke-test.js`
+
+## Env variables (where to put what)
+- Put all editable values in `.env` (copy from `.env.example`).
+- `docker-compose.yml` reads these vars and injects them into services.
+- Container-internal service endpoints should use Docker names:
+  - `id-service`, `redirect-service`, `analytics-service`, `postgres`, `redis`, `kafka`.
+- Host machine access uses mapped ports:
+  - nginx `http://localhost:8080` (or `${NGINX_PORT}`)
+
+## Authentication usage
+- API auth is controlled by:
+  - `AUTH_ENABLED=true|false`
+  - `API_KEYS=key1,key2,...`
+- Send key in either:
+  - `x-api-key: <key>`
+  - `Authorization: Bearer <key>`
+- Protected endpoints:
+  - `POST /api/v1/shorten`
+  - `GET /api/v1/stats/{shortCode}`
+  - `DELETE /api/v1/{shortCode}`
+
+## Frontend
+- Open: `http://localhost:8080/app`
+- Use API key from `.env` (`dev-secret-key` by default)
 

@@ -5,6 +5,8 @@
   "main": "index.ts",
   "exports": {
     ".": "./index.ts"
+  },
+  "dependencies": {
+    "kafkajs": "2.2.4"
   }
 }
-

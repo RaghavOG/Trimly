@@ -1,8 +1,31 @@
 import http from "node:http";
 import { logger } from "@trimly/logger";
 import { incrClicks, getString, pingRedis } from "@trimly/cache";
+import { Kafka, type Consumer } from "kafkajs";
 
 const PORT = Number(process.env.PORT ?? "3004");
+const KAFKA_BROKERS = (process.env.KAFKA_BROKERS ?? "kafka:9092")
+  .split(",")
+  .map((x) => x.trim())
+  .filter(Boolean);
+const KAFKA_ANALYTICS_TOPIC = process.env.KAFKA_ANALYTICS_TOPIC ?? "trimly.analytics.clicks";
+const KAFKA_CONSUMER_GROUP = process.env.KAFKA_CONSUMER_GROUP ?? "trimly-analytics-group";
+
+let kafkaConsumerReady = false;
+let consumer: Consumer | null = null;
+const kafka = new Kafka({
+  clientId: "trimly-analytics-consumer",
+  brokers: KAFKA_BROKERS,
+});
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return await Promise.race([
+    promise,
+    new Promise<T>((_, reject) => {
+      setTimeout(() => reject(new Error("timeout")), timeoutMs);
+    }),
+  ]);
+}
 
 function readJson(req: http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -46,10 +69,22 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/readyz") {
       await pingRedis();
+      if (!kafkaConsumerReady) {
+        return sendText(res, 503, "kafka consumer not ready");
+      }
+      // Validate broker is reachable even after startup.
+      try {
+        const admin = kafka.admin();
+        await withTimeout(admin.connect(), 1000);
+        await withTimeout(admin.fetchTopicMetadata({ topics: [KAFKA_ANALYTICS_TOPIC] }), 1000);
+        await withTimeout(admin.disconnect(), 1000);
+      } catch {
+        return sendText(res, 503, "kafka not reachable");
+      }
       return sendText(res, 200, "ready");
     }
 
-    // Internal endpoint used by redirect service (smoke-test "queue").
+    // Keep internal fallback endpoint for debugging/manual checks.
     if (req.method === "POST" && url.pathname === "/internal/click") {
       const body = (await readJson(req)) as {
         shortCode?: string;
@@ -76,7 +111,44 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
+async function startKafkaConsumer() {
+  consumer = kafka.consumer({ groupId: KAFKA_CONSUMER_GROUP });
+
+  await consumer.connect();
+  await consumer.subscribe({ topic: KAFKA_ANALYTICS_TOPIC, fromBeginning: false });
+  void consumer.run({
+    eachMessage: async ({ message }) => {
+      const value = message.value?.toString("utf-8");
+      if (!value) return;
+
+      try {
+        const parsed = JSON.parse(value) as { shortCode?: string; occurredAt?: string };
+        if (!parsed.shortCode) return;
+        await incrClicks(`clicks:${parsed.shortCode}`, 1);
+      } catch (err) {
+        logger.warn("analytics-service failed to parse click event", {
+          err: logger.serializeError(err),
+        });
+      }
+    },
+  });
+
+  kafkaConsumerReady = true;
+  logger.info("analytics-service kafka consumer started", {
+    brokers: KAFKA_BROKERS.join(","),
+    topic: KAFKA_ANALYTICS_TOPIC,
+    groupId: KAFKA_CONSUMER_GROUP,
+  });
+}
+
+server.listen(PORT, async () => {
   logger.info("analytics-service listening", { port: PORT });
+  try {
+    await startKafkaConsumer();
+  } catch (err) {
+    logger.error("analytics-service failed to start kafka consumer", {
+      err: logger.serializeError(err),
+    });
+  }
 });
 

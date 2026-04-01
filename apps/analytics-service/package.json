@@ -1,0 +1,16 @@
+{
+  "name": "analytics-service",
+  "version": "0.0.1",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "tsx index.ts",
+    "start": "tsx index.ts"
+  },
+  "dependencies": {
+    "@trimly/cache": "workspace:*",
+    "@trimly/logger": "workspace:*",
+    "@trimly/types": "workspace:*"
+  }
+}
+

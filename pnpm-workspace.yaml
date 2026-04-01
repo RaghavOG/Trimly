@@ -1,4 +1,6 @@
 packages:
-  - "services/*"
-  - "libs/*"
+  - "apps/*"
+  - "packages/*"
+
+strictPeerDependencies: false
 

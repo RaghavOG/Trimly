@@ -1,0 +1,10 @@
+{
+  "name": "@trimly/logger",
+  "version": "0.0.1",
+  "type": "module",
+  "main": "index.ts",
+  "exports": {
+    ".": "./index.ts"
+  }
+}
+

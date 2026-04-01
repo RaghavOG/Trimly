@@ -1,0 +1,113 @@
+import http from "node:http";
+import { logger } from "@trimly/logger";
+import { getString, setString, pingRedis } from "@trimly/cache";
+import { initDb, getUrlMappingForRedirect, pingDb } from "@trimly/db";
+import { publishClick } from "@trimly/queue";
+
+const PORT = Number(process.env.PORT ?? "3002");
+
+const SHORTCODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+function sendJson(res: http.ServerResponse, statusCode: number, obj: unknown) {
+  const body = JSON.stringify(obj);
+  res.writeHead(statusCode, {
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function sendText(res: http.ServerResponse, statusCode: number, text: string) {
+  res.writeHead(statusCode, { "content-type": "text/plain; charset=utf-8" });
+  res.end(text);
+}
+
+async function redirectLookup(shortCode: string): Promise<{ longUrl: string; expiresAt: Date | null }> {
+  const cacheKey = `url:${shortCode}`;
+  try {
+    const cached = await getString(cacheKey);
+    if (cached) return { longUrl: cached, expiresAt: null };
+  } catch {
+    // Ignore cache failures; fall back to DB for correctness.
+  }
+
+  const row = await getUrlMappingForRedirect(shortCode);
+  if (!row) throw new Error("not found");
+
+  // Correctness gate
+  const now = Date.now();
+  const expiresAtMs = row.expiresAt ? row.expiresAt.getTime() : null;
+  const isActive = row.status === "active";
+  const isExpired = expiresAtMs !== null ? expiresAtMs <= now : false;
+  if (!isActive || isExpired) {
+    const err: any = new Error("inactive_or_expired");
+    err.code = isExpired ? "expired" : "inactive";
+    throw err;
+  }
+
+  // Best-effort cache warm. TTL is derived from expiry if present.
+  const ttlSeconds = row.expiresAt
+    ? Math.max(1, Math.ceil((row.expiresAt.getTime() - now) / 1000))
+    : null;
+  try {
+    await setString(cacheKey, row.longUrl, ttlSeconds);
+  } catch {
+    // Ignore cache warm failures
+  }
+
+  return { longUrl: row.longUrl, expiresAt: row.expiresAt };
+}
+
+// Initialize DB schema on boot (smoke test convenience).
+await initDb();
+
+const server = http.createServer(async (req, res) => {
+  try {
+    if (!req.url) return sendText(res, 400, "bad request");
+
+    const url = new URL(req.url, `http://${req.headers.host ?? "localhost"}`);
+
+    if (req.method === "GET" && url.pathname === "/healthz") {
+      return sendText(res, 200, "ok");
+    }
+
+    if (req.method === "GET" && url.pathname === "/readyz") {
+      await pingDb();
+      await pingRedis();
+      return sendText(res, 200, "ready");
+    }
+
+    if (req.method !== "GET") {
+      return sendText(res, 405, "method not allowed");
+    }
+
+    const shortCode = url.pathname.replace(/^\/+/, "");
+    if (!shortCode || !SHORTCODE_RE.test(shortCode)) {
+      return sendText(res, 400, "invalid shortCode");
+    }
+
+    const { longUrl } = await redirectLookup(shortCode);
+
+    // Fire-and-forget analytics publishing.
+    publishClick({ shortCode, occurredAt: new Date().toISOString() }).catch(() => {});
+
+    res.writeHead(302, {
+      location: longUrl,
+      // Redirect correctness relies on backend checks; avoid overly aggressive caching for smoke.
+      "cache-control": "no-store",
+    });
+    res.end();
+  } catch (err) {
+    const anyErr = err as any;
+    if (anyErr?.message === "not found") return sendText(res, 404, "not found");
+    if (anyErr?.code === "expired") return sendText(res, 410, "gone");
+    if (anyErr?.code === "inactive") return sendText(res, 404, "not found");
+    logger.error("redirect-service error", { err: logger.serializeError(err) });
+    return sendText(res, 500, "internal error");
+  }
+});
+
+server.listen(PORT, () => {
+  logger.info("redirect-service listening", { port: PORT });
+});
+

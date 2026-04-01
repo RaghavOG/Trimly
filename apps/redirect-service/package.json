@@ -1,0 +1,17 @@
+{
+  "name": "redirect-service",
+  "version": "0.0.1",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "tsx index.ts",
+    "start": "tsx index.ts"
+  },
+  "dependencies": {
+    "@trimly/cache": "workspace:*",
+    "@trimly/db": "workspace:*",
+    "@trimly/logger": "workspace:*",
+    "@trimly/queue": "workspace:*"
+  }
+}
+

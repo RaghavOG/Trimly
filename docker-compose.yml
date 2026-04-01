@@ -1,0 +1,162 @@
+services:
+  api-service:
+    build:
+      context: .
+      dockerfile: ./apps/api-service/Dockerfile
+    environment:
+      PORT: 3001
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_URL: postgres://postgres:postgres@postgres:5432/trimly
+      ID_SERVICE_URL: http://id-service:3003/internal/id
+      ANALYTICS_URL: http://analytics-service:3004
+      BASE_URL: http://localhost:8080
+      NODE_ENV: development
+    ports:
+      - "3001:3001"
+    depends_on:
+      - postgres
+      - redis
+      - id-service
+      - analytics-service
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"fetch('http://localhost:3001/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
+        ]
+      interval: 5s
+      timeout: 2s
+      retries: 20
+
+  redirect-service:
+    build:
+      context: .
+      dockerfile: ./apps/redirect-service/Dockerfile
+    environment:
+      PORT: 3002
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_URL: postgres://postgres:postgres@postgres:5432/trimly
+      ANALYTICS_URL: http://analytics-service:3004
+      NODE_ENV: development
+    ports:
+      - "3002:3002"
+    depends_on:
+      - postgres
+      - redis
+      - analytics-service
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"fetch('http://localhost:3002/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
+        ]
+      interval: 5s
+      timeout: 2s
+      retries: 20
+
+  id-service:
+    build:
+      context: .
+      dockerfile: ./apps/id-service/Dockerfile
+    environment:
+      PORT: 3003
+      MACHINE_ID: 1
+      NODE_ENV: development
+    ports:
+      - "3003:3003"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"fetch('http://localhost:3003/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
+        ]
+      interval: 5s
+      timeout: 2s
+      retries: 20
+
+  analytics-service:
+    build:
+      context: .
+      dockerfile: ./apps/analytics-service/Dockerfile
+    environment:
+      PORT: 3004
+      REDIS_URL: redis://redis:6379/0
+      NODE_ENV: development
+    ports:
+      - "3004:3004"
+    depends_on:
+      - redis
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"fetch('http://localhost:3004/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
+        ]
+      interval: 5s
+      timeout: 2s
+      retries: 20
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: trimly
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d trimly"]
+      interval: 5s
+      timeout: 2s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 2s
+      retries: 20
+
+  # Included for completeness with the intended architecture.
+  # Current smoke-test wiring uses direct calls to analytics-service instead of Kafka.
+  zookeeper:
+    image: bitnami/zookeeper:3.9
+    environment:
+      ALLOW_ANONYMOUS_LOGIN: "yes"
+    ports:
+      - "2181:2181"
+
+  kafka:
+    image: bitnami/kafka:3.7
+    environment:
+      KAFKA_CFG_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_CFG_LISTENERS: PLAINTEXT://0.0.0.0:9092
+      KAFKA_CFG_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+      ALLOW_PLAINTEXT_LISTENER: "yes"
+    ports:
+      - "9092:9092"
+    depends_on:
+      - zookeeper
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./infrastructure/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - api-service
+      - redirect-service
+
+volumes:
+  postgres_data:
+  redis_data:
+

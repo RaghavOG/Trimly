@@ -1,0 +1,16 @@
+{
+  "name": "id-service",
+  "version": "0.0.1",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "tsx index.ts",
+    "start": "tsx index.ts"
+  },
+  "dependencies": {
+    "@trimly/base62": "workspace:*",
+    "@trimly/snowflakes": "workspace:*",
+    "@trimly/logger": "workspace:*"
+  }
+}
+

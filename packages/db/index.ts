@@ -285,3 +285,124 @@ export async function getClickStatsForUser(
   return getClickStats(shortCode);
 }
 
+export type UserLinkRow = {
+  shortCode: string;
+  longUrl: string;
+  status: "active" | "disabled" | "deleted";
+  expiresAt: Date | null;
+  createdAt: Date;
+  clicks: number;
+};
+
+export async function listLinksForUser(params: {
+  userId: string;
+  limit?: number;
+  offset?: number;
+  search?: string;
+}): Promise<{ items: UserLinkRow[]; total: number }> {
+  const p = getPool();
+  const limit = Math.max(1, Math.min(100, params.limit ?? 20));
+  const offset = Math.max(0, params.offset ?? 0);
+  const search = (params.search ?? "").trim();
+
+  const whereClause = search
+    ? `WHERE u.user_id = $1 AND (u.short_code ILIKE $2 OR u.long_url ILIKE $2)`
+    : `WHERE u.user_id = $1`;
+  const args = search ? [params.userId, `%${search}%`] : [params.userId];
+
+  const totalRes = await p.query(
+    `
+    SELECT COUNT(*)::BIGINT AS total
+    FROM url_mappings u
+    ${whereClause}
+    `,
+    args
+  );
+
+  const listArgs = [...args, limit, offset];
+  const res = await p.query(
+    `
+    SELECT
+      u.short_code,
+      u.long_url,
+      u.status,
+      u.expires_at,
+      u.created_at,
+      COALESCE(SUM(a.clicks), 0)::BIGINT AS clicks
+    FROM url_mappings u
+    LEFT JOIN analytics_daily_aggregate a ON a.short_code = u.short_code
+    ${whereClause}
+    GROUP BY u.short_code, u.long_url, u.status, u.expires_at, u.created_at
+    ORDER BY u.created_at DESC
+    LIMIT $${args.length + 1}
+    OFFSET $${args.length + 2}
+    `,
+    listArgs
+  );
+
+  return {
+    total: Number(totalRes.rows[0]?.total ?? 0),
+    items: res.rows.map((r) => ({
+      shortCode: r.short_code,
+      longUrl: r.long_url,
+      status: r.status,
+      expiresAt: r.expires_at,
+      createdAt: r.created_at,
+      clicks: Number(r.clicks ?? 0),
+    })),
+  };
+}
+
+export async function getDashboardSummaryForUser(userId: string): Promise<{
+  totalLinks: number;
+  activeLinks: number;
+  expiredLinks: number;
+  totalClicks: number;
+  clicksToday: number;
+}> {
+  const p = getPool();
+  const res = await p.query(
+    `
+    SELECT
+      COUNT(*)::BIGINT AS total_links,
+      COUNT(*) FILTER (WHERE u.status = 'active' AND (u.expires_at IS NULL OR u.expires_at > now()))::BIGINT AS active_links,
+      COUNT(*) FILTER (WHERE u.status <> 'active' OR (u.expires_at IS NOT NULL AND u.expires_at <= now()))::BIGINT AS expired_links,
+      COALESCE(SUM(a.clicks), 0)::BIGINT AS total_clicks,
+      COALESCE(SUM(CASE WHEN a.day = CURRENT_DATE THEN a.clicks ELSE 0 END), 0)::BIGINT AS clicks_today
+    FROM url_mappings u
+    LEFT JOIN analytics_daily_aggregate a ON a.short_code = u.short_code
+    WHERE u.user_id = $1
+    `,
+    [userId]
+  );
+  const row = res.rows[0] ?? {};
+  return {
+    totalLinks: Number(row.total_links ?? 0),
+    activeLinks: Number(row.active_links ?? 0),
+    expiredLinks: Number(row.expired_links ?? 0),
+    totalClicks: Number(row.total_clicks ?? 0),
+    clicksToday: Number(row.clicks_today ?? 0),
+  };
+}
+
+export async function getClicksTimeseriesForUser(params: {
+  userId: string;
+  days?: number;
+}): Promise<Array<{ day: string; clicks: number }>> {
+  const p = getPool();
+  const days = Math.max(1, Math.min(90, params.days ?? 30));
+  const res = await p.query(
+    `
+    SELECT a.day::TEXT AS day, COALESCE(SUM(a.clicks), 0)::BIGINT AS clicks
+    FROM analytics_daily_aggregate a
+    INNER JOIN url_mappings u ON u.short_code = a.short_code
+    WHERE u.user_id = $1
+      AND a.day >= CURRENT_DATE - ($2::INT - 1)
+    GROUP BY a.day
+    ORDER BY a.day ASC
+    `,
+    [params.userId, days]
+  );
+  return res.rows.map((r) => ({ day: r.day, clicks: Number(r.clicks ?? 0) }));
+}
+

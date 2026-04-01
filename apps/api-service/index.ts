@@ -9,6 +9,9 @@ import {
   disableUrlMappingForUser,
   pingDb,
   getClickStatsForUser,
+  listLinksForUser,
+  getDashboardSummaryForUser,
+  getClicksTimeseriesForUser,
   createUser,
   findUserByEmail,
   findUserById,
@@ -23,25 +26,45 @@ const ANALYTICS_READY_URL = process.env.ANALYTICS_READY_URL ?? "http://analytics
 const ID_READY_URL = process.env.ID_READY_URL ?? "http://id-service:3003/readyz";
 const JWT_SECRET = process.env.JWT_SECRET ?? "dev-insecure-jwt-secret";
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN ?? "1h";
+const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "http://localhost:3000";
 
 const SHORTCODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
-function sendJson(res: http.ServerResponse, statusCode: number, obj: unknown) {
+function getCorsHeaders(req: http.IncomingMessage): Record<string, string> {
+  const origin = req.headers.origin;
+  const allowedOrigin = origin === CORS_ORIGIN ? CORS_ORIGIN : CORS_ORIGIN;
+  return {
+    "access-control-allow-origin": allowedOrigin,
+    "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
+    "access-control-allow-headers": "content-type,authorization",
+    "access-control-allow-credentials": "true",
+    vary: "Origin",
+  };
+}
+
+function sendJson(req: http.IncomingMessage, res: http.ServerResponse, statusCode: number, obj: unknown) {
   const body = JSON.stringify(obj);
   res.writeHead(statusCode, {
+    ...getCorsHeaders(req),
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(body),
   });
   res.end(body);
 }
 
-function sendText(res: http.ServerResponse, statusCode: number, text: string) {
-  res.writeHead(statusCode, { "content-type": "text/plain; charset=utf-8" });
+function sendText(req: http.IncomingMessage, res: http.ServerResponse, statusCode: number, text: string) {
+  res.writeHead(statusCode, {
+    ...getCorsHeaders(req),
+    "content-type": "text/plain; charset=utf-8",
+  });
   res.end(text);
 }
 
-function sendHtml(res: http.ServerResponse, statusCode: number, html: string) {
-  res.writeHead(statusCode, { "content-type": "text/html; charset=utf-8" });
+function sendHtml(req: http.IncomingMessage, res: http.ServerResponse, statusCode: number, html: string) {
+  res.writeHead(statusCode, {
+    ...getCorsHeaders(req),
+    "content-type": "text/html; charset=utf-8",
+  });
   res.end(html);
 }
 
@@ -371,8 +394,14 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
 
+    if (req.method === "OPTIONS") {
+      res.writeHead(204, getCorsHeaders(req));
+      res.end();
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/healthz") {
-      return sendText(res, 200, "ok");
+      return sendText(req, res, 200, "ok");
     }
 
     if (req.method === "POST" && url.pathname === "/api/v1/auth/signup") {
@@ -380,19 +409,19 @@ const server = http.createServer(async (req, res) => {
       const email = body.email?.trim().toLowerCase() ?? "";
       const password = body.password ?? "";
       if (!email || !email.includes("@")) {
-        return sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid email" } });
+        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid email" } });
       }
       if (password.length < 8) {
-        return sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "password too short" } });
+        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "password too short" } });
       }
       const existing = await findUserByEmail(email);
       if (existing) {
-        return sendJson(res, 409, { error: { code: "CONFLICT", message: "email already registered" } });
+        return sendJson(req, res, 409, { error: { code: "CONFLICT", message: "email already registered" } });
       }
       const passwordHash = await bcrypt.hash(password, 10);
       const user = await createUser(email, passwordHash);
       const accessToken = issueAccessToken({ userId: user.id, email: user.email });
-      return sendJson(res, 201, {
+      return sendJson(req, res, 201, {
         accessToken,
         user: { id: user.id, email: user.email },
       });
@@ -404,14 +433,14 @@ const server = http.createServer(async (req, res) => {
       const password = body.password ?? "";
       const user = await findUserByEmail(email);
       if (!user) {
-        return sendJson(res, 401, { error: { code: "AUTH_ERROR", message: "invalid credentials" } });
+        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "invalid credentials" } });
       }
       const ok = await bcrypt.compare(password, user.passwordHash);
       if (!ok) {
-        return sendJson(res, 401, { error: { code: "AUTH_ERROR", message: "invalid credentials" } });
+        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "invalid credentials" } });
       }
       const accessToken = issueAccessToken({ userId: user.id, email: user.email });
-      return sendJson(res, 200, {
+      return sendJson(req, res, 200, {
         accessToken,
         user: { id: user.id, email: user.email },
       });
@@ -419,36 +448,69 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/api/v1/auth/me") {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
       const user = await findUserById(auth.user.userId);
-      if (!user) return sendJson(res, 401, { error: { code: "AUTH_ERROR", message: "user not found" } });
-      return sendJson(res, 200, { user });
+      if (!user) return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "user not found" } });
+      return sendJson(req, res, 200, { user });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/links") {
+      const auth = requireAuth(req);
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      const limit = Number(url.searchParams.get("limit") ?? "20");
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      const search = url.searchParams.get("search") ?? "";
+      const data = await listLinksForUser({
+        userId: auth.user.userId,
+        limit: Number.isNaN(limit) ? 20 : limit,
+        offset: Number.isNaN(offset) ? 0 : offset,
+        search,
+      });
+      return sendJson(req, res, 200, data);
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/dashboard/summary") {
+      const auth = requireAuth(req);
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      const summary = await getDashboardSummaryForUser(auth.user.userId);
+      return sendJson(req, res, 200, summary);
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/v1/analytics/timeseries") {
+      const auth = requireAuth(req);
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      const daysParam = Number(url.searchParams.get("days") ?? "30");
+      const daily = await getClicksTimeseriesForUser({
+        userId: auth.user.userId,
+        days: Number.isNaN(daysParam) ? 30 : daysParam,
+      });
+      return sendJson(req, res, 200, { daily });
     }
 
     if (req.method === "GET" && url.pathname === "/readyz") {
       // Readiness: verify DB + Redis are reachable.
       await pingDb();
       await pingRedis();
-      return sendText(res, 200, "ready");
+      return sendText(req, res, 200, "ready");
     }
 
     if (req.method === "GET" && url.pathname === "/api/v1/health") {
       const report = await getFullHealthReport();
       const statusCode = report.overall === "pass" ? 200 : 503;
-      return sendJson(res, statusCode, report);
+      return sendJson(req, res, statusCode, report);
     }
 
     if (req.method === "GET" && url.pathname === "/health") {
-      return sendHtml(res, 200, healthPageHtml());
+      return sendHtml(req, res, 200, healthPageHtml());
     }
 
     if (req.method === "GET" && url.pathname === "/app") {
-      return sendHtml(res, 200, appPageHtml());
+      return sendHtml(req, res, 200, appPageHtml());
     }
 
     if (req.method === "POST" && url.pathname === "/api/v1/shorten") {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
 
       const body = (await readJson(req)) as {
         longUrl?: string;
@@ -456,20 +518,20 @@ const server = http.createServer(async (req, res) => {
         expiresAt?: string;
       };
 
-      if (!body.longUrl) return sendText(res, 400, "missing longUrl");
+      if (!body.longUrl) return sendText(req, res, 400, "missing longUrl");
 
       let longUrl: string;
       try {
         longUrl = await parseLongUrl(body.longUrl);
       } catch {
-        return sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid longUrl" } });
+        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid longUrl" } });
       }
 
       let shortCode: string;
       if (body.customAlias) {
         const alias = body.customAlias.trim();
         if (!SHORTCODE_RE.test(alias)) {
-          return sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid customAlias" } });
+          return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid customAlias" } });
         }
         shortCode = alias.toLowerCase();
       } else {
@@ -478,7 +540,7 @@ const server = http.createServer(async (req, res) => {
 
       const expiresAt = body.expiresAt ? new Date(body.expiresAt) : null;
       if (expiresAt && Number.isNaN(expiresAt.getTime())) {
-        return sendJson(res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid expiresAt" } });
+        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid expiresAt" } });
       }
 
       try {
@@ -491,7 +553,7 @@ const server = http.createServer(async (req, res) => {
       } catch (e: any) {
         // Postgres unique violation
         if (e?.code === "23505") {
-          return sendJson(res, 409, { error: { code: "CONFLICT", message: "customAlias/shortCode already exists" } });
+          return sendJson(req, res, 409, { error: { code: "CONFLICT", message: "customAlias/shortCode already exists" } });
         }
         throw e;
       }
@@ -506,7 +568,7 @@ const server = http.createServer(async (req, res) => {
       });
 
       const shortUrl = `${BASE_URL.replace(/\/+$/, "")}/${shortCode}`;
-      return sendJson(res, 201, {
+      return sendJson(req, res, 201, {
         shortUrl,
         shortCode,
         expiresAt: expiresAt ? expiresAt.toISOString() : null,
@@ -515,33 +577,33 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname.startsWith("/api/v1/stats/")) {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
 
       const shortCode = url.pathname.replace("/api/v1/stats/", "");
-      if (!shortCode) return sendText(res, 400, "missing shortCode");
+      if (!shortCode) return sendText(req, res, 400, "missing shortCode");
       const stats = await getClickStatsForUser(shortCode, auth.user.userId);
-      if (!stats) return sendText(res, 404, "not found");
-      return sendJson(res, 200, stats);
+      if (!stats) return sendText(req, res, 404, "not found");
+      return sendJson(req, res, 200, stats);
     }
 
     if (req.method === "DELETE" && url.pathname.startsWith("/api/v1/")) {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
 
       const shortCode = url.pathname.replace("/api/v1/", "");
-      if (!shortCode || !SHORTCODE_RE.test(shortCode)) return sendText(res, 400, "invalid shortCode");
+      if (!shortCode || !SHORTCODE_RE.test(shortCode)) return sendText(req, res, 400, "invalid shortCode");
       const updated = await disableUrlMappingForUser(shortCode, auth.user.userId);
-      if (!updated) return sendText(res, 404, "not found");
+      if (!updated) return sendText(req, res, 404, "not found");
       await delKey(`url:${shortCode}`).catch(() => {});
-      res.writeHead(204);
+      res.writeHead(204, getCorsHeaders(req));
       res.end();
       return;
     }
 
-    return sendText(res, 404, "not found");
+    return sendText(req, res, 404, "not found");
   } catch (err) {
     logger.error("api-service request error", { err: logger.serializeError(err) });
-    return sendText(res, 500, "internal error");
+    return sendText(req, res, 500, "internal error");
   }
 });
 

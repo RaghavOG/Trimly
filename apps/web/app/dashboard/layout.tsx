@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { Navbar } from '@/components/layout/Navbar'
 import { me, setToken } from '@/lib/api'
+import { MotionPage } from '@/components/ui/MotionPage'
 
 export default function DashboardLayout({
   children,
@@ -38,12 +39,12 @@ export default function DashboardLayout({
   }
 
   return (
-    <div className="min-h-screen bg-[hsl(var(--background))]">
+    <div className="min-h-screen bg-[hsl(var(--bg))]">
       <Sidebar />
-      <div className="pl-60 min-h-screen flex flex-col">
+      <div className="min-h-screen flex flex-col pl-60 max-md:pl-0">
         <Navbar />
         <main className="flex-1 p-6">
-          {children}
+          <MotionPage>{children}</MotionPage>
         </main>
       </div>
     </div>

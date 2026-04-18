@@ -28,6 +28,10 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T
   ]);
 }
 
+async function sleep(ms: number) {
+  await new Promise<void>((r) => setTimeout(r, ms));
+}
+
 function readJson(req: http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let raw = "";
@@ -77,9 +81,9 @@ const server = http.createServer(async (req, res) => {
       // Validate broker is reachable even after startup.
       try {
         const admin = kafka.admin();
-        await withTimeout(admin.connect(), 1000);
-        await withTimeout(admin.fetchTopicMetadata({ topics: [KAFKA_ANALYTICS_TOPIC] }), 1000);
-        await withTimeout(admin.disconnect(), 1000);
+        await withTimeout(admin.connect(), 3000);
+        await withTimeout(admin.fetchTopicMetadata({ topics: [KAFKA_ANALYTICS_TOPIC] }), 3000);
+        await withTimeout(admin.disconnect(), 3000);
       } catch {
         return sendText(res, 503, "kafka not reachable");
       }
@@ -153,11 +157,45 @@ async function startKafkaConsumer() {
   });
 }
 
+const KAFKA_START_MAX_ATTEMPTS = 30;
+const KAFKA_RETRY_DELAY_MS = 2000;
+
+async function startKafkaConsumerWithRetry() {
+  for (let attempt = 1; attempt <= KAFKA_START_MAX_ATTEMPTS; attempt++) {
+    try {
+      await startKafkaConsumer();
+      return;
+    } catch (err) {
+      logger.warn("analytics-service kafka startup attempt failed", {
+        attempt,
+        maxAttempts: KAFKA_START_MAX_ATTEMPTS,
+        err: logger.serializeError(err),
+      });
+      kafkaConsumerReady = false;
+      if (consumer) {
+        try {
+          await consumer.disconnect();
+        } catch {
+          /* ignore */
+        }
+        consumer = null;
+      }
+      if (attempt === KAFKA_START_MAX_ATTEMPTS) {
+        logger.error("analytics-service kafka consumer failed after retries", {
+          err: logger.serializeError(err),
+        });
+        throw err;
+      }
+      await sleep(KAFKA_RETRY_DELAY_MS);
+    }
+  }
+}
+
 server.listen(PORT, async () => {
   logger.info("analytics-service listening", { port: PORT });
   try {
     await initDb();
-    await startKafkaConsumer();
+    await startKafkaConsumerWithRetry();
   } catch (err) {
     logger.error("analytics-service failed to start kafka consumer", {
       err: logger.serializeError(err),

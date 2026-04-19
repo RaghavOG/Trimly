@@ -8,6 +8,8 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       POSTGRES_URL: ${POSTGRES_URL:-postgres://postgres:postgres@postgres:5432/trimly}
       ID_SERVICE_URL: ${ID_SERVICE_URL:-http://id-service:3003/internal/id}
+      ID_SERVICE_TIMEOUT_MS: ${ID_SERVICE_TIMEOUT_MS:-3000}
+      API_SNOWFLAKE_MACHINE_ID: ${API_SNOWFLAKE_MACHINE_ID:-42}
       ID_READY_URL: ${ID_READY_URL:-http://id-service:3003/readyz}
       REDIRECT_READY_URL: ${REDIRECT_READY_URL:-http://redirect-service:3002/readyz}
       ANALYTICS_READY_URL: ${ANALYTICS_READY_URL:-http://analytics-service:3004/readyz}
@@ -48,6 +50,7 @@ services:
       POSTGRES_URL: ${POSTGRES_URL:-postgres://postgres:postgres@postgres:5432/trimly}
       KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
       KAFKA_ANALYTICS_TOPIC: ${KAFKA_ANALYTICS_TOPIC:-trimly.analytics.clicks}
+      KAFKA_ANALYTICS_DLQ_TOPIC: ${KAFKA_ANALYTICS_DLQ_TOPIC:-trimly.analytics.dlq}
       NODE_ENV: ${NODE_ENV:-development}
     ports:
       - "${REDIRECT_PORT:-3002}:3002"

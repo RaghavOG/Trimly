@@ -2,6 +2,7 @@ import http from "node:http";
 import { URL } from "node:url";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
+import type { JwtPayload, SignOptions } from "jsonwebtoken";
 import { logger } from "@trimly/logger";
 import {
   initDb,
@@ -16,10 +17,18 @@ import {
   findUserByEmail,
   findUserById,
 } from "@trimly/db";
-import { setString, delKey, pingRedis } from "@trimly/cache";
+import { setString, delKey, pingRedis, rateLimitAllow } from "@trimly/cache";
+import { createSnowflakeGenerator } from "@trimly/snowflakes";
+import { encodeBase62 } from "@trimly/base62";
 
 const PORT = Number(process.env.PORT ?? "3001");
 const ID_SERVICE_URL = process.env.ID_SERVICE_URL ?? "http://id-service:3003/internal/id";
+const ID_SERVICE_TIMEOUT_MS = Number(process.env.ID_SERVICE_TIMEOUT_MS ?? "3000");
+/** Must differ from id-service `MACHINE_ID` when both run Snowflake locally (0..1023). */
+const API_SNOWFLAKE_MACHINE_ID = Number(process.env.API_SNOWFLAKE_MACHINE_ID ?? "42");
+const RATE_LIMIT_AUTH_PER_MIN = Number(process.env.RATE_LIMIT_AUTH_PER_MIN ?? "30");
+const RATE_LIMIT_SHORTEN_PER_MIN = Number(process.env.RATE_LIMIT_SHORTEN_PER_MIN ?? "60");
+const RATE_LIMIT_WINDOW_SEC = 60;
 const BASE_URL = process.env.BASE_URL ?? "http://localhost:80";
 const REDIRECT_READY_URL = process.env.REDIRECT_READY_URL ?? "http://redirect-service:3002/readyz";
 const ANALYTICS_READY_URL = process.env.ANALYTICS_READY_URL ?? "http://analytics-service:3004/readyz";
@@ -29,6 +38,21 @@ const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN ?? "1h";
 const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "http://localhost:3000";
 
 const SHORTCODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+const localSnowflake = createSnowflakeGenerator({ machineId: API_SNOWFLAKE_MACHINE_ID });
+
+function generateLocalShortCode(): string {
+  const id = localSnowflake.nextId();
+  return encodeBase62(id);
+}
+
+function getClientIp(req: http.IncomingMessage): string {
+  const xf = req.headers["x-forwarded-for"];
+  if (typeof xf === "string" && xf.length) {
+    return xf.split(",")[0]?.trim() || "unknown";
+  }
+  return req.socket.remoteAddress ?? "unknown";
+}
 
 function getCorsHeaders(req: http.IncomingMessage): Record<string, string> {
   const origin = req.headers.origin;
@@ -80,13 +104,16 @@ function getBearerToken(req: http.IncomingMessage): string | null {
 type AuthUser = { userId: string; email: string };
 
 function issueAccessToken(user: AuthUser) {
+  const options: SignOptions = {
+    expiresIn: JWT_EXPIRES_IN as SignOptions["expiresIn"],
+  };
   return jwt.sign(
     {
       sub: user.userId,
       email: user.email,
     },
     JWT_SECRET,
-    { expiresIn: JWT_EXPIRES_IN as any }
+    options
   );
 }
 
@@ -94,9 +121,13 @@ function requireAuth(req: http.IncomingMessage): { ok: true; user: AuthUser } | 
   const token = getBearerToken(req);
   if (!token) return { ok: false, statusCode: 401, message: "missing bearer token" };
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as any;
-    const userId = String(payload?.sub ?? "");
-    const email = String(payload?.email ?? "");
+    const decoded = jwt.verify(token, JWT_SECRET);
+    if (typeof decoded === "string") {
+      return { ok: false, statusCode: 401, message: "invalid token payload" };
+    }
+    const payload = decoded as JwtPayload & { email?: string };
+    const userId = String(payload.sub ?? "");
+    const email = String(payload.email ?? "");
     if (!userId || !email) {
       return { ok: false, statusCode: 401, message: "invalid token payload" };
     }
@@ -134,11 +165,21 @@ async function parseLongUrl(longUrl: string) {
 }
 
 async function getNewShortCode(): Promise<string> {
-  const resp = await fetch(ID_SERVICE_URL);
-  if (!resp.ok) throw new Error(`id_service_error_${resp.status}`);
-  const data = (await resp.json()) as { shortCode: string };
-  if (!data.shortCode) throw new Error("missing shortCode");
-  return data.shortCode;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), Math.max(200, ID_SERVICE_TIMEOUT_MS));
+    const resp = await fetch(ID_SERVICE_URL, { signal: ctrl.signal });
+    clearTimeout(t);
+    if (!resp.ok) throw new Error(`id_service_error_${resp.status}`);
+    const data = (await resp.json()) as { shortCode: string };
+    if (!data.shortCode) throw new Error("missing shortCode");
+    return data.shortCode;
+  } catch (err) {
+    logger.warn("id-service unavailable; using local Snowflake/Base62 fallback", {
+      err: err instanceof Error ? err.message : String(err),
+    });
+    return generateLocalShortCode();
+  }
 }
 
 type HealthStatus = "pass" | "fail";
@@ -405,6 +446,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/v1/auth/signup") {
+      const ip = getClientIp(req);
+      const rl = await rateLimitAllow(`rate:auth:${ip}`, RATE_LIMIT_AUTH_PER_MIN, RATE_LIMIT_WINDOW_SEC);
+      if (!rl.allowed) {
+        return sendJson(req, res, 429, {
+          error: { code: "RATE_LIMIT", message: "Too many signup attempts. Try again later." },
+        });
+      }
       const body = (await readJson(req)) as { email?: string; password?: string };
       const email = body.email?.trim().toLowerCase() ?? "";
       const password = body.password ?? "";
@@ -428,6 +476,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && url.pathname === "/api/v1/auth/login") {
+      const ip = getClientIp(req);
+      const rl = await rateLimitAllow(`rate:auth:${ip}`, RATE_LIMIT_AUTH_PER_MIN, RATE_LIMIT_WINDOW_SEC);
+      if (!rl.allowed) {
+        return sendJson(req, res, 429, {
+          error: { code: "RATE_LIMIT", message: "Too many login attempts. Try again later." },
+        });
+      }
       const body = (await readJson(req)) as { email?: string; password?: string };
       const email = body.email?.trim().toLowerCase() ?? "";
       const password = body.password ?? "";
@@ -512,6 +567,17 @@ const server = http.createServer(async (req, res) => {
       const auth = requireAuth(req);
       if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
 
+      const shortenRl = await rateLimitAllow(
+        `rate:shorten:${auth.user.userId}`,
+        RATE_LIMIT_SHORTEN_PER_MIN,
+        RATE_LIMIT_WINDOW_SEC
+      );
+      if (!shortenRl.allowed) {
+        return sendJson(req, res, 429, {
+          error: { code: "RATE_LIMIT", message: "Too many links created. Try again later." },
+        });
+      }
+
       const body = (await readJson(req)) as {
         longUrl?: string;
         customAlias?: string;
@@ -550,9 +616,10 @@ const server = http.createServer(async (req, res) => {
           expiresAt: expiresAt ? expiresAt : null,
           userId: auth.user.userId,
         });
-      } catch (e: any) {
-        // Postgres unique violation
-        if (e?.code === "23505") {
+      } catch (e: unknown) {
+        const code =
+          typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
+        if (code === "23505") {
           return sendJson(req, res, 409, { error: { code: "CONFLICT", message: "customAlias/shortCode already exists" } });
         }
         throw e;

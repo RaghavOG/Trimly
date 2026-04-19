@@ -1,8 +1,8 @@
 import http from "node:http";
 import { logger } from "@trimly/logger";
-import { incrClicks, getString, pingRedis } from "@trimly/cache";
+import { pingRedis } from "@trimly/cache";
 import { Kafka, type Consumer } from "kafkajs";
-import { initDb, pingDb, recordClickEvent } from "@trimly/db";
+import { initDb, pingDb, recordClickEvent, getClickStats } from "@trimly/db";
 
 const PORT = Number(process.env.PORT ?? "3004");
 const KAFKA_BROKERS = (process.env.KAFKA_BROKERS ?? "kafka:9092")
@@ -99,7 +99,6 @@ const server = http.createServer(async (req, res) => {
       const shortCode = body.shortCode;
       if (!shortCode) return sendText(res, 400, "missing shortCode");
 
-      await incrClicks(`clicks:${shortCode}`, 1);
       await recordClickEvent({
         eventId: `manual-${shortCode}-${Date.now()}`,
         shortCode,
@@ -110,9 +109,8 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname.startsWith("/internal/stats/")) {
       const shortCode = url.pathname.replace("/internal/stats/", "");
-      const val = await getString(`clicks:${shortCode}`);
-      const clicks = val ? Number(val) : 0;
-      return sendJson(res, 200, { shortCode, clicks });
+      const stats = await getClickStats(shortCode);
+      return sendJson(res, 200, { shortCode, clicks: stats.clicks });
     }
 
     return sendText(res, 404, "not found");
@@ -135,7 +133,6 @@ async function startKafkaConsumer() {
       try {
         const parsed = JSON.parse(value) as { shortCode?: string; occurredAt?: string };
         if (!parsed.shortCode) return;
-        await incrClicks(`clicks:${parsed.shortCode}`, 1);
         await recordClickEvent({
           eventId: `${parsed.shortCode}-${message.offset}-${message.timestamp}`,
           shortCode: parsed.shortCode,

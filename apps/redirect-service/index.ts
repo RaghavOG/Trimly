@@ -1,12 +1,21 @@
 import http from "node:http";
 import { logger } from "@trimly/logger";
-import { getString, setString, pingRedis } from "@trimly/cache";
+import { getString, setString, pingRedis, rateLimitAllow } from "@trimly/cache";
 import { initDb, getUrlMappingForRedirect, pingDb } from "@trimly/db";
 import { publishClick } from "@trimly/queue";
 
 const PORT = Number(process.env.PORT ?? "3002");
+const REDIRECT_RATE_LIMIT_PER_MIN = Number(process.env.REDIRECT_RATE_LIMIT_PER_MIN ?? "300");
 
 const SHORTCODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
+
+function getClientIp(req: http.IncomingMessage): string {
+  const xf = req.headers["x-forwarded-for"];
+  if (typeof xf === "string" && xf.length) {
+    return xf.split(",")[0]?.trim() || "unknown";
+  }
+  return req.socket.remoteAddress ?? "unknown";
+}
 
 function sendJson(res: http.ServerResponse, statusCode: number, obj: unknown) {
   const body = JSON.stringify(obj);
@@ -84,6 +93,19 @@ const server = http.createServer(async (req, res) => {
     const shortCode = url.pathname.replace(/^\/+/, "");
     if (!shortCode || !SHORTCODE_RE.test(shortCode)) {
       return sendText(res, 400, "invalid shortCode");
+    }
+
+    try {
+      const rl = await rateLimitAllow(
+        `rate:redirect:${getClientIp(req)}`,
+        REDIRECT_RATE_LIMIT_PER_MIN,
+        60
+      );
+      if (!rl.allowed) {
+        return sendText(res, 429, "rate limit exceeded");
+      }
+    } catch {
+      // Redis down: fail open so redirects still work from DB.
     }
 
     const { longUrl } = await redirectLookup(shortCode);

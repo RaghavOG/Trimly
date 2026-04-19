@@ -18,6 +18,10 @@ function getAnalyticsTopic() {
   return process.env.KAFKA_ANALYTICS_TOPIC ?? "trimly.analytics.clicks";
 }
 
+function getDlqTopic() {
+  return process.env.KAFKA_ANALYTICS_DLQ_TOPIC ?? "trimly.analytics.dlq";
+}
+
 let producer: Producer | null = null;
 let producerReady = false;
 
@@ -27,7 +31,13 @@ async function getProducer() {
     clientId: "trimly-redirect-producer",
     brokers: getKafkaBrokers(),
   });
-  producer = kafka.producer();
+  producer = kafka.producer({
+    retry: {
+      retries: 8,
+      initialRetryTime: 100,
+      maxRetryTime: 30_000,
+    },
+  });
   return producer;
 }
 
@@ -48,9 +58,26 @@ export async function publishClick(event: ClickEvent): Promise<void> {
       topic,
       messages: [{ key: event.shortCode, value: payload }],
     });
-  } catch {
-    // Never block redirect correctness.
+  } catch (primaryErr) {
+    // Never block redirect correctness — but record failure for ops (DLQ + log).
+    console.error("[trimly/queue] publishClick failed", primaryErr);
+    try {
+      await p.send({
+        topic: getDlqTopic(),
+        messages: [
+          {
+            key: event.shortCode,
+            value: JSON.stringify({
+              ...event,
+              _failed: true,
+              _error: primaryErr instanceof Error ? primaryErr.message : String(primaryErr),
+              _failedAt: new Date().toISOString(),
+            }),
+          },
+        ],
+      });
+    } catch (dlqErr) {
+      console.error("[trimly/queue] DLQ publish failed", dlqErr);
+    }
   }
 }
-
-

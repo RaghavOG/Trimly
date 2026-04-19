@@ -8,12 +8,18 @@
     "start": "tsx index.ts"
   },
   "dependencies": {
+    "@trimly/base62": "workspace:*",
     "@trimly/cache": "workspace:*",
     "@trimly/db": "workspace:*",
     "@trimly/logger": "workspace:*",
     "@trimly/queue": "workspace:*",
+    "@trimly/snowflakes": "workspace:*",
     "@trimly/types": "workspace:*",
     "bcryptjs": "3.0.3",
     "jsonwebtoken": "9.0.3"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "3.0.0",
+    "@types/jsonwebtoken": "9.0.10"
   }
 }

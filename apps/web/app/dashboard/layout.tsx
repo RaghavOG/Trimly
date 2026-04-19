@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { Navbar } from '@/components/layout/Navbar'
 import { MobileNav } from '@/components/layout/MobileNav'
-import { me, setToken } from '@/lib/api'
+import { ApiError, me, setToken } from '@/lib/api'
 import { MotionPage } from '@/components/ui/MotionPage'
 
 export default function DashboardLayout({
@@ -23,9 +23,15 @@ export default function DashboardLayout({
       .then(() => {
         if (mounted) setLoading(false)
       })
-      .catch(() => {
-        setToken('')
-        router.replace('/login')
+      .catch((err: unknown) => {
+        if (!mounted) return
+        // Only treat missing/invalid credentials as logout; network/API blips keep the session.
+        if (err instanceof ApiError && err.status === 401) {
+          setToken('')
+          router.replace('/login')
+          return
+        }
+        setLoading(false)
       })
     return () => {
       mounted = false

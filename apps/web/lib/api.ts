@@ -34,6 +34,16 @@ export function setToken(token: string) {
   window.localStorage.setItem('trimly_access_token', token)
 }
 
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 async function apiFetch<T>(path: string, init?: RequestInit, requireAuth = true): Promise<T> {
   const headers = new Headers(init?.headers ?? {})
   if (!headers.has('content-type') && init?.body) {
@@ -51,7 +61,7 @@ async function apiFetch<T>(path: string, init?: RequestInit, requireAuth = true)
   }
   if (!resp.ok) {
     const message = data?.error?.message ?? data?.message ?? `Request failed (${resp.status})`
-    throw new Error(message)
+    throw new ApiError(message, resp.status)
   }
   return data
 }

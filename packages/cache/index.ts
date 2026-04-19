@@ -1,6 +1,9 @@
-import { createClient, type RedisClientType } from "redis";
+import { createClient } from "redis";
 
-let client: RedisClientType | null = null;
+/** Matches `createClient()` return type so assignments stay compatible with redis generics. */
+type AppRedisClient = ReturnType<typeof createClient>;
+
+let client: AppRedisClient | null = null;
 
 function getRedisUrl() {
   const url = process.env.REDIS_URL;
@@ -8,8 +11,8 @@ function getRedisUrl() {
   return url;
 }
 
-export async function getRedisClient(): Promise<RedisClientType> {
-  if (client && (client as any).isOpen) return client;
+export async function getRedisClient(): Promise<AppRedisClient> {
+  if (client?.isOpen) return client;
 
   const nextClient = createClient({
     url: getRedisUrl(),
@@ -24,7 +27,7 @@ export async function getRedisClient(): Promise<RedisClientType> {
   try {
     await nextClient.connect();
     client = nextClient;
-    return client;
+    return nextClient;
   } catch (err) {
     client = null;
     throw err;
@@ -59,5 +62,23 @@ export async function pingRedis(): Promise<boolean> {
   const c = await getRedisClient();
   const pong = await c.ping();
   return pong === "PONG";
+}
+
+/**
+ * Fixed-window rate limit using INCR + EXPIRE.
+ * First request in the window sets TTL; subsequent requests increment until max is exceeded.
+ */
+export async function rateLimitAllow(
+  key: string,
+  max: number,
+  windowSeconds: number
+): Promise<{ allowed: boolean; count: number }> {
+  const c = await getRedisClient();
+  const raw = await c.incr(key);
+  const count = typeof raw === "bigint" ? Number(raw) : raw;
+  if (count === 1) {
+    await c.expire(key, windowSeconds);
+  }
+  return { allowed: count <= max, count };
 }
 

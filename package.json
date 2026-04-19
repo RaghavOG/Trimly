@@ -13,7 +13,7 @@
     "prepare": "husky install"
   },
   "devDependencies": {
-    "@commitlint/config-conventional": "^19.2.0",
+    "@commitlint/config-conventional": "^20.5.0",
     "@types/node": "^20.19.37",
     "@types/pg": "8.20.0",
     "@typescript-eslint/eslint-plugin": "^8.1.0",

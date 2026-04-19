@@ -5,8 +5,7 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { login, setToken } from '@/lib/api'
 import { MotionPage } from '@/components/ui/MotionPage'
-import { GlowButton } from '@/components/ui/GlowButton'
-import { Sparkles } from 'lucide-react'
+import { ArrowRight, Sparkles } from 'lucide-react'
 
 export default function LoginPage() {
   const router = useRouter()
@@ -34,29 +33,56 @@ export default function LoginPage() {
     <MotionPage>
       <main className="grid min-h-screen lg:grid-cols-2">
         <section className="flex items-center justify-center px-6 py-10">
-          <form onSubmit={onSubmit} className="card-premium w-full max-w-md space-y-4 p-6">
+          <form onSubmit={onSubmit} className="card w-full max-w-md space-y-4 p-6">
             <div className="flex items-center gap-2 text-lg font-semibold">
-              <Sparkles className="h-5 w-5 text-violet-500" />
-              <span className="bg-gradient-to-r from-indigo-500 via-violet-500 to-fuchsia-500 bg-clip-text text-transparent">Trimly</span>
+              <Sparkles className="h-5 w-5 text-brand-600" />
+              <span className="text-[hsl(var(--foreground))]">Trimly</span>
             </div>
-            <h1 className="text-2xl font-bold">Welcome back</h1>
-            <p className="text-sm text-zinc-500 dark:text-zinc-400">Sign in to manage your links and analytics.</p>
-            <input className="input-premium" value={email} onChange={(e) => setEmail(e.target.value)} type="email" placeholder="you@company.com" required />
-            <input className="input-premium" value={password} onChange={(e) => setPassword(e.target.value)} type="password" minLength={8} placeholder="Password" required />
+            <h1 className="text-2xl font-bold text-[hsl(var(--foreground))]">Welcome back</h1>
+            <p className="text-sm text-[hsl(var(--muted-foreground))]">Sign in to manage your links and analytics.</p>
+
+            <div>
+              <label htmlFor="email" className="label">Email Address</label>
+              <input
+                id="email"
+                className="input"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                type="email"
+                placeholder="you@company.com"
+                required
+              />
+            </div>
+            <div>
+              <label htmlFor="password" className="label">Password</label>
+              <input
+                id="password"
+                className="input"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                type="password"
+                minLength={8}
+                placeholder="Password"
+                required
+              />
+            </div>
             {error && <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">{error}</div>}
-            <GlowButton type="submit" className="w-full">{loading ? 'Signing in...' : 'Sign In'}</GlowButton>
-            <p className="text-center text-sm text-zinc-500 dark:text-zinc-400">New to Trimly? <Link href="/signup" className="text-violet-500">Create account</Link></p>
+            <button type="submit" className="btn-primary w-full justify-center">
+              {loading ? 'Signing in...' : 'Sign In'}
+              {!loading && <ArrowRight className="h-4 w-4" />}
+            </button>
+            <p className="text-center text-sm text-[hsl(var(--muted-foreground))]">New to Trimly? <Link href="/signup" className="text-brand-600 hover:text-brand-700">Create account</Link></p>
           </form>
         </section>
-        <section className="relative hidden overflow-hidden bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-600 p-10 text-white lg:flex lg:flex-col lg:justify-between">
-          <div className="text-sm">Trusted by 50,000+ marketers</div>
+        <section className="relative hidden overflow-hidden border-l border-[hsl(var(--border))] bg-[hsl(var(--card))] p-10 lg:flex lg:flex-col lg:justify-between">
+          <div className="text-sm text-[hsl(var(--muted-foreground))]">Trusted by 50,000+ marketers</div>
           <div>
-            <h2 className="text-4xl font-bold">Shorten smarter. Grow faster.</h2>
-            <p className="mt-3 max-w-md text-white/85">Create branded links, track engagement, and optimize campaigns with real-time insights.</p>
+            <h2 className="text-4xl font-bold text-[hsl(var(--foreground))]">Shorten smarter. Grow faster.</h2>
+            <p className="mt-3 max-w-md text-[hsl(var(--muted-foreground))]">Create branded links, track engagement, and optimize campaigns with real-time insights.</p>
           </div>
           <div className="grid grid-cols-2 gap-3">
-            <div className="rounded-2xl bg-white/20 p-4">847K clicks tracked</div>
-            <div className="rounded-2xl bg-white/20 p-4">99.9% uptime</div>
+            <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4 text-[hsl(var(--foreground))]">847K clicks tracked</div>
+            <div className="rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--background))] p-4 text-[hsl(var(--foreground))]">99.9% uptime</div>
           </div>
         </section>
       </main>

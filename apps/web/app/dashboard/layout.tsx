@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { Navbar } from '@/components/layout/Navbar'
+import { MobileNav } from '@/components/layout/MobileNav'
 import { me, setToken } from '@/lib/api'
 import { MotionPage } from '@/components/ui/MotionPage'
 
@@ -14,6 +15,7 @@ export default function DashboardLayout({
 }) {
   const router = useRouter()
   const [loading, setLoading] = useState(true)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
 
   useEffect(() => {
     let mounted = true
@@ -41,9 +43,10 @@ export default function DashboardLayout({
   return (
     <div className="min-h-screen bg-[hsl(var(--bg))]">
       <Sidebar />
-      <div className="min-h-screen flex flex-col pl-60 max-md:pl-0">
-        <Navbar />
-        <main className="flex-1 p-6">
+      <MobileNav open={mobileNavOpen} onClose={() => setMobileNavOpen(false)} />
+      <div className="flex min-h-screen flex-col md:pl-60">
+        <Navbar onOpenMobileMenu={() => setMobileNavOpen(true)} />
+        <main className="flex-1 p-4 md:p-6">
           <MotionPage>{children}</MotionPage>
         </main>
       </div>

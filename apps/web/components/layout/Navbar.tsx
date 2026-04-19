@@ -1,12 +1,18 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Bell, Sun, Moon, X } from 'lucide-react'
+import { Bell, Sun, Moon, X, Menu } from 'lucide-react'
 import { useTheme } from '@/components/providers/ThemeProvider'
 import { cn } from '@/lib/utils'
 import { me } from '@/lib/api'
 
-export function Navbar({ title }: { title?: string }) {
+export function Navbar({
+  title,
+  onOpenMobileMenu,
+}: {
+  title?: string
+  onOpenMobileMenu?: () => void
+}) {
   const { theme, toggleTheme } = useTheme()
   const [showNotifs, setShowNotifs] = useState(false)
   const [email, setEmail] = useState('user@trimly.io')
@@ -21,11 +27,22 @@ export function Navbar({ title }: { title?: string }) {
   ]
 
   return (
-    <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[hsl(var(--border))] bg-[hsl(var(--card))/0.9] px-6 backdrop-blur-xl">
-      {/* Page title */}
-      <div>
-        {title && (
-          <h1 className="text-sm font-semibold text-[hsl(var(--foreground))]">{title}</h1>
+    <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-[hsl(var(--border))] bg-[hsl(var(--card))/0.9] px-4 backdrop-blur-xl md:px-6">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        {onOpenMobileMenu && (
+          <button
+            type="button"
+            className="btn-ghost -ml-1 h-9 w-9 shrink-0 p-0 md:hidden"
+            onClick={onOpenMobileMenu}
+            aria-label="Open navigation menu"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+        )}
+        {title ? (
+          <h1 className="truncate text-sm font-semibold text-[hsl(var(--foreground))]">{title}</h1>
+        ) : (
+          <span className="truncate font-semibold text-[hsl(var(--foreground))] md:hidden">Trimly</span>
         )}
       </div>
 

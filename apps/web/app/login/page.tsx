@@ -1,9 +1,9 @@
 'use client'
 
-import { FormEvent, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { login, setToken } from '@/lib/api'
+import { login, setRefreshToken, setToken } from '@/lib/api'
 import { MotionPage } from '@/components/ui/MotionPage'
 import { ArrowRight, Sparkles } from 'lucide-react'
 
@@ -13,6 +13,19 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [banner, setBanner] = useState('')
+
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search)
+    if (q.get('reset') === '1') {
+      setBanner('Password updated. Sign in with your new password.')
+      window.history.replaceState({}, '', '/login')
+    }
+    if (q.get('passwordChanged') === '1') {
+      setBanner('Password changed. Sign in again.')
+      window.history.replaceState({}, '', '/login')
+    }
+  }, [])
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault()
@@ -21,6 +34,7 @@ export default function LoginPage() {
     try {
       const data = await login(email.trim(), password)
       setToken(data.accessToken)
+      setRefreshToken(data.refreshToken)
       router.replace('/dashboard')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed')
@@ -41,6 +55,12 @@ export default function LoginPage() {
             <h1 className="text-2xl font-bold text-[hsl(var(--foreground))]">Welcome back</h1>
             <p className="text-sm text-[hsl(var(--muted-foreground))]">Sign in to manage your links and analytics.</p>
 
+            {banner && (
+              <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-200">
+                {banner}
+              </div>
+            )}
+
             <div>
               <label htmlFor="email" className="label">Email Address</label>
               <input
@@ -54,7 +74,12 @@ export default function LoginPage() {
               />
             </div>
             <div>
-              <label htmlFor="password" className="label">Password</label>
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="password" className="label mb-0">Password</label>
+                <Link href="/forgot-password" className="text-xs text-brand-600 hover:text-brand-700">
+                  Forgot password?
+                </Link>
+              </div>
               <input
                 id="password"
                 className="input"

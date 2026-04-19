@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { me, setToken } from '@/lib/api'
+import { clearSession, logout as apiLogout, me } from '@/lib/api'
 import { useEffect, useState } from 'react'
 
 export const dashboardNavItems = [
@@ -46,8 +46,8 @@ export function DashboardNavPanel({ onNavigate, onClose, className }: DashboardN
     me().then((res) => setEmail(res.user.email)).catch(() => {})
   }, [])
 
-  function logout() {
-    setToken('')
+  async function logout() {
+    await apiLogout().catch(() => clearSession())
     onNavigate?.()
     router.replace('/login')
   }

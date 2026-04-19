@@ -31,6 +31,14 @@ const server = http.createServer((req, res) => {
       return sendText(res, 200, "ok");
     }
 
+    if (req.method === "GET" && url.pathname === "/health") {
+      return sendJson(res, 200, { status: "ok", service: "id-service" });
+    }
+
+    if (req.method === "GET" && url.pathname === "/ready") {
+      return sendJson(res, 200, { status: "ok", service: "id-service", checks: { self: true } });
+    }
+
     if (req.method === "GET" && url.pathname === "/readyz") {
       // id-service does not depend on external systems.
       return sendText(res, 200, "ready");

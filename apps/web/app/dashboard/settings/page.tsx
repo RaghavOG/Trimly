@@ -1,16 +1,22 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { FormEvent, useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import {
-  Bell, Palette, Save, Moon, Sun
+  Bell, Palette, Save, Moon, Sun, Lock
 } from 'lucide-react'
 import { useTheme } from '@/components/providers/ThemeProvider'
 import { cn } from '@/lib/utils'
-import { me } from '@/lib/api'
+import { changePassword, clearSession, me } from '@/lib/api'
 
 export default function SettingsPage() {
+  const router = useRouter()
   const { theme, toggleTheme } = useTheme()
   const [saved, setSaved] = useState(false)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [pwError, setPwError] = useState('')
+  const [pwLoading, setPwLoading] = useState(false)
   useEffect(() => {
     me().catch(() => {})
   }, [])
@@ -25,6 +31,25 @@ export default function SettingsPage() {
   async function handleSave() {
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
+  }
+
+  async function handleChangePassword(e: FormEvent) {
+    e.preventDefault()
+    setPwError('')
+    if (newPassword.length < 8) {
+      setPwError('New password must be at least 8 characters')
+      return
+    }
+    setPwLoading(true)
+    try {
+      await changePassword(currentPassword, newPassword)
+      clearSession()
+      router.replace('/login?passwordChanged=1')
+    } catch (err) {
+      setPwError(err instanceof Error ? err.message : 'Could not change password')
+    } finally {
+      setPwLoading(false)
+    }
   }
 
   return (
@@ -75,6 +100,52 @@ export default function SettingsPage() {
             <p className="text-xs text-[hsl(var(--muted-foreground))]">Clean and bright</p>
           </button>
         </div>
+      </section>
+
+      {/* Security */}
+      <section className="card p-6 space-y-4">
+        <div className="flex items-center gap-2">
+          <Lock className="w-4 h-4 text-brand-400" />
+          <h2 className="font-semibold text-[hsl(var(--foreground))]">Security</h2>
+        </div>
+        <p className="text-sm text-[hsl(var(--muted-foreground))]">
+          Change your password. You will be signed out everywhere and need to sign in again.
+        </p>
+        <form onSubmit={handleChangePassword} className="space-y-3 max-w-md">
+          <div>
+            <label htmlFor="currentPassword" className="label">Current password</label>
+            <input
+              id="currentPassword"
+              type="password"
+              className="input"
+              value={currentPassword}
+              onChange={(e) => setCurrentPassword(e.target.value)}
+              autoComplete="current-password"
+              required
+            />
+          </div>
+          <div>
+            <label htmlFor="newPassword" className="label">New password</label>
+            <input
+              id="newPassword"
+              type="password"
+              className="input"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              minLength={8}
+              autoComplete="new-password"
+              required
+            />
+          </div>
+          {pwError && (
+            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-400">
+              {pwError}
+            </div>
+          )}
+          <button type="submit" className="btn-secondary justify-center" disabled={pwLoading}>
+            {pwLoading ? 'Updating…' : 'Update password'}
+          </button>
+        </form>
       </section>
 
       {/* Notifications */}

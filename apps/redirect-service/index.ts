@@ -80,6 +80,28 @@ const server = http.createServer(async (req, res) => {
       return sendText(res, 200, "ok");
     }
 
+    if (req.method === "GET" && url.pathname === "/health") {
+      return sendJson(res, 200, { status: "ok", service: "redirect-service" });
+    }
+
+    if (req.method === "GET" && url.pathname === "/ready") {
+      try {
+        await pingDb();
+        await pingRedis();
+        return sendJson(res, 200, {
+          status: "ok",
+          service: "redirect-service",
+          checks: { postgres: true, redis: true },
+        });
+      } catch (err) {
+        return sendJson(res, 503, {
+          status: "fail",
+          service: "redirect-service",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
     if (req.method === "GET" && url.pathname === "/readyz") {
       await pingDb();
       await pingRedis();

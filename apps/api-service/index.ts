@@ -1,8 +1,10 @@
 import http from "node:http";
+import { createHash, randomBytes } from "node:crypto";
 import { URL } from "node:url";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import type { JwtPayload, SignOptions } from "jsonwebtoken";
+import { v2 as cloudinary } from "cloudinary";
 import { logger } from "@trimly/logger";
 import {
   initDb,
@@ -16,8 +18,18 @@ import {
   createUser,
   findUserByEmail,
   findUserById,
+  insertRefreshToken,
+  findValidRefreshToken,
+  revokeRefreshTokenByHash,
+  revokeAllRefreshTokensForUser,
+  updateUserProfile,
+  upsertPasswordResetToken,
+  takePasswordResetToken,
+  updateUserPasswordHash,
 } from "@trimly/db";
 import { setString, delKey, pingRedis, rateLimitAllow } from "@trimly/cache";
+import { publishNotification } from "@trimly/queue/notifications";
+import { pingKafka } from "@trimly/queue/health";
 import { createSnowflakeGenerator } from "@trimly/snowflakes";
 import { encodeBase62 } from "@trimly/base62";
 
@@ -34,8 +46,21 @@ const REDIRECT_READY_URL = process.env.REDIRECT_READY_URL ?? "http://redirect-se
 const ANALYTICS_READY_URL = process.env.ANALYTICS_READY_URL ?? "http://analytics-service:3004/readyz";
 const ID_READY_URL = process.env.ID_READY_URL ?? "http://id-service:3003/readyz";
 const JWT_SECRET = process.env.JWT_SECRET ?? "dev-insecure-jwt-secret";
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN ?? "1h";
+/** Short-lived access token (prefer JWT_ACCESS_EXPIRES_IN; JWT_EXPIRES_IN kept for backward compatibility). */
+const JWT_ACCESS_EXPIRES_IN =
+  process.env.JWT_ACCESS_EXPIRES_IN ?? process.env.JWT_EXPIRES_IN ?? "15m";
+const REFRESH_TOKEN_PEPPER = process.env.REFRESH_TOKEN_PEPPER ?? JWT_SECRET;
+const PASSWORD_RESET_PEPPER = process.env.PASSWORD_RESET_PEPPER ?? REFRESH_TOKEN_PEPPER;
+const REFRESH_TOKEN_TTL_DAYS = Math.max(1, Number(process.env.REFRESH_TOKEN_TTL_DAYS ?? "30"));
+const PASSWORD_RESET_TTL_MIN = Math.max(15, Number(process.env.PASSWORD_RESET_TTL_MIN ?? "60"));
 const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "http://localhost:3000";
+/** Public web app origin for password-reset links (defaults to CORS_ORIGIN). */
+const WEB_APP_URL = (process.env.WEB_URL ?? process.env.TRIMLY_WEB_URL ?? CORS_ORIGIN).replace(/\/+$/, "");
+const CLOUDINARY_CLOUD_NAME = (process.env.CLOUDINARY_NAME ?? process.env.CLOUDINARY_CLOUD_NAME ?? "").trim();
+const CLOUDINARY_API_KEY = (process.env.CLOUDINARY_API_KEY ?? "").trim();
+const CLOUDINARY_API_SECRET = (process.env.CLOUDINARY_API_SECRET ?? "").trim();
+const CLOUDINARY_UPLOAD_FOLDER = process.env.CLOUDINARY_UPLOAD_FOLDER ?? "trimly/avatars";
+const DISPLAY_NAME_MAX = 120;
 
 const SHORTCODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
 
@@ -59,7 +84,7 @@ function getCorsHeaders(req: http.IncomingMessage): Record<string, string> {
   const allowedOrigin = origin === CORS_ORIGIN ? CORS_ORIGIN : CORS_ORIGIN;
   return {
     "access-control-allow-origin": allowedOrigin,
-    "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
+    "access-control-allow-methods": "GET,POST,PATCH,DELETE,OPTIONS",
     "access-control-allow-headers": "content-type,authorization",
     "access-control-allow-credentials": "true",
     vary: "Origin",
@@ -105,7 +130,7 @@ type AuthUser = { userId: string; email: string };
 
 function issueAccessToken(user: AuthUser) {
   const options: SignOptions = {
-    expiresIn: JWT_EXPIRES_IN as SignOptions["expiresIn"],
+    expiresIn: JWT_ACCESS_EXPIRES_IN as SignOptions["expiresIn"],
   };
   return jwt.sign(
     {
@@ -115,6 +140,41 @@ function issueAccessToken(user: AuthUser) {
     JWT_SECRET,
     options
   );
+}
+
+function hashRefreshToken(raw: string): string {
+  return createHash("sha256").update(REFRESH_TOKEN_PEPPER + raw).digest("hex");
+}
+
+function hashPasswordResetToken(raw: string): string {
+  return createHash("sha256").update(PASSWORD_RESET_PEPPER + raw).digest("hex");
+}
+
+function generateRefreshTokenRaw(): string {
+  return randomBytes(48).toString("base64url");
+}
+
+async function issueRefreshToken(userId: string): Promise<string> {
+  const raw = generateRefreshTokenRaw();
+  const tokenHash = hashRefreshToken(raw);
+  const expiresAt = new Date(Date.now() + REFRESH_TOKEN_TTL_DAYS * 86_400_000);
+  await insertRefreshToken({ userId, tokenHash, expiresAt });
+  return raw;
+}
+
+async function issueTokenPair(user: AuthUser): Promise<{ accessToken: string; refreshToken: string }> {
+  const accessToken = issueAccessToken(user);
+  const refreshToken = await issueRefreshToken(user.userId);
+  return { accessToken, refreshToken };
+}
+
+function isHttpsUrl(s: string): boolean {
+  try {
+    const u = new URL(s);
+    return u.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 function requireAuth(req: http.IncomingMessage): { ok: true; user: AuthUser } | { ok: false; statusCode: number; message: string } {
@@ -445,6 +505,73 @@ const server = http.createServer(async (req, res) => {
       return sendText(req, res, 200, "ok");
     }
 
+    if (req.method === "GET" && url.pathname === "/health") {
+      return sendJson(req, res, 200, { status: "ok", service: "api-service" });
+    }
+
+    if (req.method === "GET" && url.pathname === "/ready") {
+      const checks: Record<string, boolean> = { postgres: false, redis: false };
+      const errors: Record<string, string> = {};
+      try {
+        await pingDb();
+        checks.postgres = true;
+      } catch (e) {
+        errors.postgres = e instanceof Error ? e.message : String(e);
+      }
+      try {
+        await pingRedis();
+        checks.redis = true;
+      } catch (e) {
+        errors.redis = e instanceof Error ? e.message : String(e);
+      }
+      const kafkaResult = await pingKafka();
+      let kafkaOk = true;
+      if (!kafkaResult.skipped) {
+        checks.kafka = kafkaResult.ok;
+        kafkaOk = kafkaResult.ok;
+        if (!kafkaResult.ok && kafkaResult.error) {
+          errors.kafka = kafkaResult.error;
+        }
+      }
+      const ok = Boolean(checks.postgres && checks.redis && kafkaOk);
+      return sendJson(req, res, ok ? 200 : 503, {
+        status: ok ? "ok" : "fail",
+        service: "api-service",
+        checks,
+        ...(Object.keys(errors).length ? { errors } : {}),
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/public/cloudinary-upload-signature") {
+      const ip = getClientIp(req);
+      const rl = await rateLimitAllow(`rate:public_upload:${ip}`, 20, RATE_LIMIT_WINDOW_SEC);
+      if (!rl.allowed) {
+        return sendJson(req, res, 429, {
+          error: { code: "RATE_LIMIT", message: "Too many upload signature requests. Try again later." },
+        });
+      }
+      if (!CLOUDINARY_CLOUD_NAME || !CLOUDINARY_API_KEY || !CLOUDINARY_API_SECRET) {
+        return sendJson(req, res, 503, {
+          error: { code: "NOT_CONFIGURED", message: "Cloudinary is not configured on the server" },
+        });
+      }
+      cloudinary.config({
+        cloud_name: CLOUDINARY_CLOUD_NAME,
+        api_key: CLOUDINARY_API_KEY,
+        api_secret: CLOUDINARY_API_SECRET,
+      });
+      const timestamp = Math.round(Date.now() / 1000);
+      const paramsToSign = { timestamp, folder: CLOUDINARY_UPLOAD_FOLDER };
+      const signature = cloudinary.utils.api_sign_request(paramsToSign, CLOUDINARY_API_SECRET);
+      return sendJson(req, res, 200, {
+        cloudName: CLOUDINARY_CLOUD_NAME,
+        apiKey: CLOUDINARY_API_KEY,
+        timestamp,
+        signature,
+        folder: CLOUDINARY_UPLOAD_FOLDER,
+      });
+    }
+
     if (req.method === "POST" && url.pathname === "/api/v1/auth/signup") {
       const ip = getClientIp(req);
       const rl = await rateLimitAllow(`rate:auth:${ip}`, RATE_LIMIT_AUTH_PER_MIN, RATE_LIMIT_WINDOW_SEC);
@@ -453,25 +580,52 @@ const server = http.createServer(async (req, res) => {
           error: { code: "RATE_LIMIT", message: "Too many signup attempts. Try again later." },
         });
       }
-      const body = (await readJson(req)) as { email?: string; password?: string };
+      const body = (await readJson(req)) as {
+        email?: string;
+        password?: string;
+        displayName?: string;
+        avatarUrl?: string | null;
+      };
       const email = body.email?.trim().toLowerCase() ?? "";
       const password = body.password ?? "";
+      const displayName = (body.displayName ?? "").trim();
       if (!email || !email.includes("@")) {
         return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid email" } });
       }
       if (password.length < 8) {
         return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "password too short" } });
       }
+      if (!displayName || displayName.length > DISPLAY_NAME_MAX) {
+        return sendJson(req, res, 400, {
+          error: { code: "VALIDATION_ERROR", message: "displayName is required (max 120 characters)" },
+        });
+      }
+      let avatarUrl: string | null = null;
+      if (body.avatarUrl != null && String(body.avatarUrl).trim() !== "") {
+        const au = String(body.avatarUrl).trim();
+        if (!isHttpsUrl(au)) {
+          return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "avatarUrl must be an https URL" } });
+        }
+        avatarUrl = au;
+      }
       const existing = await findUserByEmail(email);
       if (existing) {
         return sendJson(req, res, 409, { error: { code: "CONFLICT", message: "email already registered" } });
       }
       const passwordHash = await bcrypt.hash(password, 10);
-      const user = await createUser(email, passwordHash);
-      const accessToken = issueAccessToken({ userId: user.id, email: user.email });
+      const user = await createUser({ email, passwordHash, displayName, avatarUrl });
+      const tokens = await issueTokenPair({ userId: user.id, email: user.email });
+      const profile = await findUserById(user.id);
+      await publishNotification({
+        type: "welcome",
+        userId: user.id,
+        email: user.email,
+        displayName: user.displayName,
+      });
       return sendJson(req, res, 201, {
-        accessToken,
-        user: { id: user.id, email: user.email },
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        user: profile,
       });
     }
 
@@ -494,10 +648,214 @@ const server = http.createServer(async (req, res) => {
       if (!ok) {
         return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "invalid credentials" } });
       }
-      const accessToken = issueAccessToken({ userId: user.id, email: user.email });
+      const tokens = await issueTokenPair({ userId: user.id, email: user.email });
+      const profile = await findUserById(user.id);
+      return sendJson(req, res, 200, {
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        user: profile,
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/refresh") {
+      const body = (await readJson(req)) as { refreshToken?: string };
+      const raw = typeof body.refreshToken === "string" ? body.refreshToken.trim() : "";
+      if (!raw) {
+        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "refreshToken required" } });
+      }
+      const h = hashRefreshToken(raw);
+      const row = await findValidRefreshToken(h);
+      if (!row) {
+        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "invalid refresh token" } });
+      }
+      const profile = await findUserById(row.userId);
+      if (!profile) {
+        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "user not found" } });
+      }
+      const accessToken = issueAccessToken({ userId: profile.id, email: profile.email });
+      const newRefresh = await issueRefreshToken(profile.id);
+      await revokeRefreshTokenByHash(h);
       return sendJson(req, res, 200, {
         accessToken,
-        user: { id: user.id, email: user.email },
+        refreshToken: newRefresh,
+        user: profile,
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/forgot-password") {
+      const ip = getClientIp(req);
+      const rl = await rateLimitAllow(`rate:forgot:${ip}`, 10, RATE_LIMIT_WINDOW_SEC);
+      if (!rl.allowed) {
+        return sendJson(req, res, 429, { error: { code: "RATE_LIMIT", message: "Too many attempts. Try again later." } });
+      }
+      const body = (await readJson(req)) as { email?: string };
+      const email = body.email?.trim().toLowerCase() ?? "";
+      if (!email.includes("@")) {
+        return sendJson(req, res, 200, {
+          ok: true,
+          message: "If an account exists for this email, we sent reset instructions.",
+        });
+      }
+      const user = await findUserByEmail(email);
+      if (user) {
+        const raw = randomBytes(32).toString("base64url");
+        const tokenHash = hashPasswordResetToken(raw);
+        const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MIN * 60_000);
+        await upsertPasswordResetToken({ userId: user.id, tokenHash, expiresAt });
+        const resetUrl = `${WEB_APP_URL}/reset-password?token=${encodeURIComponent(raw)}`;
+        await publishNotification({
+          type: "password_reset",
+          userId: user.id,
+          email: user.email,
+          displayName: user.displayName,
+          metadata: { resetUrl },
+        });
+      }
+      return sendJson(req, res, 200, {
+        ok: true,
+        message: "If an account exists for this email, we sent reset instructions.",
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/reset-password") {
+      const body = (await readJson(req)) as { token?: string; password?: string };
+      const rawToken = typeof body.token === "string" ? body.token.trim() : "";
+      const password = body.password ?? "";
+      if (!rawToken || password.length < 8) {
+        return sendJson(req, res, 400, {
+          error: { code: "VALIDATION_ERROR", message: "valid token and password (8+ chars) required" },
+        });
+      }
+      const h = hashPasswordResetToken(rawToken);
+      const userId = await takePasswordResetToken(h);
+      if (!userId) {
+        return sendJson(req, res, 400, {
+          error: { code: "INVALID_TOKEN", message: "invalid or expired reset link" },
+        });
+      }
+      const passwordHash = await bcrypt.hash(password, 10);
+      await updateUserPasswordHash(userId, passwordHash);
+      await revokeAllRefreshTokensForUser(userId);
+      const profile = await findUserById(userId);
+      if (profile) {
+        await publishNotification({
+          type: "password_changed",
+          userId,
+          email: profile.email,
+          displayName: profile.displayName,
+          metadata: { reason: "reset" },
+        });
+      }
+      return sendJson(req, res, 200, {
+        ok: true,
+        message: "Password updated. Sign in with your new password.",
+      });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/change-password") {
+      const auth = requireAuth(req);
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      const body = (await readJson(req)) as { currentPassword?: string; newPassword?: string };
+      const currentPassword = body.currentPassword ?? "";
+      const newPassword = body.newPassword ?? "";
+      if (!currentPassword || newPassword.length < 8) {
+        return sendJson(req, res, 400, {
+          error: { code: "VALIDATION_ERROR", message: "current password and new password (8+ chars) required" },
+        });
+      }
+      const user = await findUserByEmail(auth.user.email);
+      if (!user) {
+        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "user not found" } });
+      }
+      const pwdOk = await bcrypt.compare(currentPassword, user.passwordHash);
+      if (!pwdOk) {
+        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "current password is incorrect" } });
+      }
+      const passwordHash = await bcrypt.hash(newPassword, 10);
+      await updateUserPasswordHash(user.id, passwordHash);
+      await revokeAllRefreshTokensForUser(user.id);
+      const profile = await findUserById(user.id);
+      if (profile) {
+        await publishNotification({
+          type: "password_changed",
+          userId: user.id,
+          email: profile.email,
+          displayName: profile.displayName,
+          metadata: { reason: "change" },
+        });
+      }
+      return sendJson(req, res, 200, { ok: true });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/auth/logout") {
+      const body = (await readJson(req)) as { refreshToken?: string; allSessions?: boolean };
+      if (body.allSessions === true) {
+        const auth = requireAuth(req);
+        if (!auth.ok) {
+          return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+        }
+        await revokeAllRefreshTokensForUser(auth.user.userId);
+        return sendJson(req, res, 200, { ok: true });
+      }
+      const raw = typeof body.refreshToken === "string" ? body.refreshToken.trim() : "";
+      if (!raw) {
+        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "refreshToken or allSessions required" } });
+      }
+      await revokeRefreshTokenByHash(hashRefreshToken(raw));
+      return sendJson(req, res, 200, { ok: true });
+    }
+
+    if (req.method === "PATCH" && url.pathname === "/api/v1/auth/me") {
+      const auth = requireAuth(req);
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      const body = (await readJson(req)) as { displayName?: string; avatarUrl?: string | null };
+      const updates: { displayName?: string; avatarUrl?: string | null } = {};
+      if (body.displayName !== undefined) {
+        const dn = String(body.displayName).trim();
+        if (!dn || dn.length > DISPLAY_NAME_MAX) {
+          return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid displayName" } });
+        }
+        updates.displayName = dn;
+      }
+      if (body.avatarUrl !== undefined) {
+        if (body.avatarUrl === null || body.avatarUrl === "") {
+          updates.avatarUrl = null;
+        } else if (isHttpsUrl(String(body.avatarUrl))) {
+          updates.avatarUrl = String(body.avatarUrl).trim();
+        } else {
+          return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "avatarUrl must be https" } });
+        }
+      }
+      if (Object.keys(updates).length === 0) {
+        const u = await findUserById(auth.user.userId);
+        return sendJson(req, res, 200, { user: u });
+      }
+      const updated = await updateUserProfile(auth.user.userId, updates);
+      return sendJson(req, res, 200, { user: updated });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/v1/media/cloudinary-signature") {
+      const auth = requireAuth(req);
+      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!CLOUDINARY_CLOUD_NAME || !CLOUDINARY_API_KEY || !CLOUDINARY_API_SECRET) {
+        return sendJson(req, res, 503, {
+          error: { code: "NOT_CONFIGURED", message: "Cloudinary is not configured on the server" },
+        });
+      }
+      cloudinary.config({
+        cloud_name: CLOUDINARY_CLOUD_NAME,
+        api_key: CLOUDINARY_API_KEY,
+        api_secret: CLOUDINARY_API_SECRET,
+      });
+      const timestamp = Math.round(Date.now() / 1000);
+      const paramsToSign = { timestamp, folder: CLOUDINARY_UPLOAD_FOLDER };
+      const signature = cloudinary.utils.api_sign_request(paramsToSign, CLOUDINARY_API_SECRET);
+      return sendJson(req, res, 200, {
+        cloudName: CLOUDINARY_CLOUD_NAME,
+        apiKey: CLOUDINARY_API_KEY,
+        timestamp,
+        signature,
+        folder: CLOUDINARY_UPLOAD_FOLDER,
       });
     }
 
@@ -543,10 +901,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "GET" && url.pathname === "/readyz") {
-      // Readiness: verify DB + Redis are reachable.
-      await pingDb();
-      await pingRedis();
-      return sendText(req, res, 200, "ready");
+      // Fast readiness for Docker (DB + Redis only). Use GET /ready for full dependency JSON.
+      try {
+        await pingDb();
+        await pingRedis();
+        return sendText(req, res, 200, "ready");
+      } catch {
+        return sendText(req, res, 503, "not ready");
+      }
     }
 
     if (req.method === "GET" && url.pathname === "/api/v1/health") {
@@ -555,7 +917,7 @@ const server = http.createServer(async (req, res) => {
       return sendJson(req, res, statusCode, report);
     }
 
-    if (req.method === "GET" && url.pathname === "/health") {
+    if (req.method === "GET" && url.pathname === "/health-ui") {
       return sendHtml(req, res, 200, healthPageHtml());
     }
 

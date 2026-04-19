@@ -72,6 +72,39 @@ const server = http.createServer(async (req, res) => {
       return sendText(res, 200, "ok");
     }
 
+    if (req.method === "GET" && url.pathname === "/health") {
+      return sendJson(res, 200, { status: "ok", service: "analytics-service" });
+    }
+
+    if (req.method === "GET" && url.pathname === "/ready") {
+      try {
+        await pingRedis();
+        await pingDb();
+        if (!kafkaConsumerReady) {
+          return sendJson(res, 503, {
+            status: "fail",
+            service: "analytics-service",
+            checks: { redis: true, postgres: true, kafka_consumer: false },
+          });
+        }
+        const admin = kafka.admin();
+        await withTimeout(admin.connect(), 3000);
+        await withTimeout(admin.fetchTopicMetadata({ topics: [KAFKA_ANALYTICS_TOPIC] }), 3000);
+        await withTimeout(admin.disconnect(), 3000);
+        return sendJson(res, 200, {
+          status: "ok",
+          service: "analytics-service",
+          checks: { redis: true, postgres: true, kafka: true, consumer: true },
+        });
+      } catch (err) {
+        return sendJson(res, 503, {
+          status: "fail",
+          service: "analytics-service",
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
     if (req.method === "GET" && url.pathname === "/readyz") {
       await pingRedis();
       await pingDb();

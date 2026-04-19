@@ -18,13 +18,28 @@ services:
       NODE_ENV: ${NODE_ENV:-development}
       AUTH_ENABLED: ${AUTH_ENABLED:-true}
       JWT_SECRET: ${JWT_SECRET:-dev-jwt-secret-change-me}
-      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
+      JWT_ACCESS_EXPIRES_IN: ${JWT_ACCESS_EXPIRES_IN:-15m}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-30}
+      REFRESH_TOKEN_PEPPER: ${REFRESH_TOKEN_PEPPER:-}
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+      KAFKA_NOTIFICATIONS_TOPIC: ${KAFKA_NOTIFICATIONS_TOPIC:-trimly.notifications}
+      CLOUDINARY_NAME: ${CLOUDINARY_NAME:-}
+      CLOUDINARY_CLOUD_NAME: ${CLOUDINARY_CLOUD_NAME:-}
+      CLOUDINARY_API_KEY: ${CLOUDINARY_API_KEY:-}
+      CLOUDINARY_API_SECRET: ${CLOUDINARY_API_SECRET:-}
+      CLOUDINARY_UPLOAD_FOLDER: ${CLOUDINARY_UPLOAD_FOLDER:-trimly/avatars}
+      WEB_URL: ${WEB_URL:-http://localhost:3000}
+      TRIMLY_WEB_URL: ${TRIMLY_WEB_URL:-}
+      PASSWORD_RESET_TTL_MIN: ${PASSWORD_RESET_TTL_MIN:-60}
     ports:
       - "${API_PORT:-3001}:3001"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      kafka:
         condition: service_healthy
       id-service:
         condition: service_healthy
@@ -124,6 +139,42 @@ services:
       timeout: 5s
       retries: 30
       start_period: 120s
+
+  notification-service:
+    build:
+      context: .
+      dockerfile: ./apps/notification-service/Dockerfile
+    environment:
+      PORT: ${NOTIFICATION_PORT:-3005}
+      KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
+      KAFKA_NOTIFICATIONS_TOPIC: ${KAFKA_NOTIFICATIONS_TOPIC:-trimly.notifications}
+      KAFKA_NOTIFICATIONS_GROUP: ${KAFKA_NOTIFICATIONS_GROUP:-trimly-notification-group}
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      GMAIL_MAIL_ID: ${GMAIL_MAIL_ID:-}
+      GMAIL_APP_PASSWORD: ${GMAIL_APP_PASSWORD:-}
+      GMAIL_FROM: ${GMAIL_FROM:-Trimly <noreply@localhost>}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      GMAIL_USER: ${GMAIL_USER:-}
+      MAIL_FROM: ${MAIL_FROM:-Trimly <noreply@localhost>}
+      NODE_ENV: ${NODE_ENV:-development}
+    ports:
+      - "${NOTIFICATION_PORT:-3005}:3005"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "node -e \"fetch('http://localhost:3005/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\"",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 45s
 
   postgres:
     image: postgres:16-alpine

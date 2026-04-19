@@ -7,7 +7,7 @@ import { motion } from 'framer-motion'
 import { ArrowRight, Link2, PlayCircle, Sparkles, Tag, BarChart3, Check } from 'lucide-react'
 import { useTheme } from '@/components/providers/ThemeProvider'
 import { MotionPage } from '@/components/ui/MotionPage'
-import { getToken, me, setToken } from '@/lib/api'
+import { clearSession, getToken, me } from '@/lib/api'
 
 const steps = [
   { icon: Link2, title: 'Paste your URL', desc: 'Drop any long link in one click.' },
@@ -32,14 +32,14 @@ export default function HomePage() {
     me()
       .then(() => setIsLoggedIn(true))
       .catch(() => {
-        setToken('')
+        clearSession()
         setIsLoggedIn(false)
       })
       .finally(() => setAuthChecked(true))
   }, [])
 
   function handleLogout() {
-    setToken('')
+    clearSession()
     setIsLoggedIn(false)
     router.push('/')
   }

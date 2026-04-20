@@ -11,7 +11,7 @@
     "@trimly/cache": "workspace:*",
     "@trimly/db": "workspace:*",
     "@trimly/logger": "workspace:*",
-    "@trimly/queue": "workspace:*"
+    "@trimly/queue": "workspace:*",
+    "prom-client": "15.1.3"
   }
 }
-

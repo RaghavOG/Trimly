@@ -9,8 +9,8 @@
   },
   "dependencies": {
     "@trimly/base62": "workspace:*",
+    "@trimly/logger": "workspace:*",
     "@trimly/snowflakes": "workspace:*",
-    "@trimly/logger": "workspace:*"
+    "prom-client": "15.1.3"
   }
 }
-

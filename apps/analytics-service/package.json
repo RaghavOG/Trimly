@@ -12,6 +12,7 @@
     "@trimly/db": "workspace:*",
     "@trimly/logger": "workspace:*",
     "@trimly/types": "workspace:*",
-    "kafkajs": "2.2.4"
+    "kafkajs": "2.2.4",
+    "prom-client": "15.1.3"
   }
 }

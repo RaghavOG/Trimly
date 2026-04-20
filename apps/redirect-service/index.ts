@@ -3,6 +3,7 @@ import { logger } from "@trimly/logger";
 import { getString, setString, pingRedis, rateLimitAllow } from "@trimly/cache";
 import { initDb, getUrlMappingForRedirect, pingDb } from "@trimly/db";
 import { publishClick } from "@trimly/queue";
+import { pingKafka } from "@trimly/queue/health";
 
 const PORT = Number(process.env.PORT ?? "3002");
 const REDIRECT_RATE_LIMIT_PER_MIN = Number(process.env.REDIRECT_RATE_LIMIT_PER_MIN ?? "300");
@@ -49,7 +50,7 @@ async function redirectLookup(shortCode: string): Promise<{ longUrl: string; exp
   const isActive = row.status === "active";
   const isExpired = expiresAtMs !== null ? expiresAtMs <= now : false;
   if (!isActive || isExpired) {
-    const err: any = new Error("inactive_or_expired");
+    const err = new Error("inactive_or_expired") as Error & { code?: "expired" | "inactive" };
     err.code = isExpired ? "expired" : "inactive";
     throw err;
   }
@@ -88,10 +89,19 @@ const server = http.createServer(async (req, res) => {
       try {
         await pingDb();
         await pingRedis();
+        const kafka = await pingKafka();
+        if (!kafka.skipped && !kafka.ok) {
+          return sendJson(res, 503, {
+            status: "fail",
+            service: "redirect-service",
+            checks: { postgres: true, redis: true, kafka: false },
+            error: kafka.error ?? "kafka not reachable",
+          });
+        }
         return sendJson(res, 200, {
           status: "ok",
           service: "redirect-service",
-          checks: { postgres: true, redis: true },
+          checks: { postgres: true, redis: true, ...(kafka.skipped ? {} : { kafka: true }) },
         });
       } catch (err) {
         return sendJson(res, 503, {
@@ -141,11 +151,15 @@ const server = http.createServer(async (req, res) => {
       "cache-control": "no-store",
     });
     res.end();
-  } catch (err) {
-    const anyErr = err as any;
-    if (anyErr?.message === "not found") return sendText(res, 404, "not found");
-    if (anyErr?.code === "expired") return sendText(res, 410, "gone");
-    if (anyErr?.code === "inactive") return sendText(res, 404, "not found");
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? String((err as { code: unknown }).code)
+        : "";
+    if (message === "not found") return sendText(res, 404, "not found");
+    if (code === "expired") return sendText(res, 410, "gone");
+    if (code === "inactive") return sendText(res, 404, "not found");
     logger.error("redirect-service error", { err: logger.serializeError(err) });
     return sendText(res, 500, "internal error");
   }

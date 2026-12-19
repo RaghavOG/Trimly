@@ -24,3 +24,5 @@ coverage/
 # system
 .turbo/
 
+
+*.tsbuildinfo

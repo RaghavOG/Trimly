@@ -8,7 +8,6 @@ import { v2 as cloudinary } from 'cloudinary';
 import { logger } from '@trimly/logger';
 import {
   initDb,
-  getPool,
   insertUrlMapping,
   disableUrlMappingForUser,
   pingDb,
@@ -29,6 +28,15 @@ import {
   updateUserPasswordHash,
   setUserAdminByEmail,
   leaseIdBlock,
+  adminGetOverview,
+  adminListUsers,
+  adminSetUserAdmin,
+  adminListLinks,
+  adminSetLinkStatus,
+  adminTopLinks,
+  adminClicksTimeseries,
+  adminWriteAudit,
+  adminListAudit,
 } from '@trimly/db';
 import { setString, delKey, pingRedis, rateLimitAllow } from '@trimly/cache';
 import { publishNotification } from '@trimly/queue/notifications';
@@ -1034,27 +1042,113 @@ const server = http.createServer(async (req, res) => {
       return sendJson(req, res, 200, { user, role: 'admin' });
     }
 
-    if (req.method === 'GET' && url.pathname === '/api/v1/admin/overview') {
+    if (url.pathname.startsWith('/api/v1/admin/') && url.pathname !== '/api/v1/admin/me') {
       const admin = await requireAdmin(req);
       if (!admin.ok) {
         return sendJson(req, res, admin.statusCode, {
           error: { code: 'AUTH_ERROR', message: admin.message },
         });
       }
-      const p = getPool();
-      const [usersRes, linksRes] = await Promise.all([
-        p.query('SELECT COUNT(*)::BIGINT AS total FROM users'),
-        p.query(
-          `SELECT
-             COUNT(*)::BIGINT AS total_links,
-             COUNT(*) FILTER (WHERE status = 'active' AND (expires_at IS NULL OR expires_at > now()))::BIGINT AS active_links
-           FROM url_mappings`,
-        ),
-      ]);
-      return sendJson(req, res, 200, {
-        users: Number(usersRes.rows[0]?.total ?? 0),
-        totalLinks: Number(linksRes.rows[0]?.total_links ?? 0),
-        activeLinks: Number(linksRes.rows[0]?.active_links ?? 0),
+      const num = (k: string, d: number) => {
+        const v = Number(url.searchParams.get(k) ?? d);
+        return Number.isFinite(v) ? v : d;
+      };
+
+      if (req.method === 'GET' && url.pathname === '/api/v1/admin/overview') {
+        return sendJson(req, res, 200, await adminGetOverview());
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/admin/users') {
+        return sendJson(
+          req,
+          res,
+          200,
+          await adminListUsers({
+            search: url.searchParams.get('search') ?? '',
+            limit: num('limit', 25),
+            offset: num('offset', 0),
+          }),
+        );
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/admin/links') {
+        return sendJson(
+          req,
+          res,
+          200,
+          await adminListLinks({
+            search: url.searchParams.get('search') ?? '',
+            status: url.searchParams.get('status') ?? '',
+            limit: num('limit', 25),
+            offset: num('offset', 0),
+          }),
+        );
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/admin/top-links') {
+        return sendJson(req, res, 200, {
+          items: await adminTopLinks(num('limit', 10), num('days', 30)),
+        });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/admin/timeseries') {
+        return sendJson(req, res, 200, { daily: await adminClicksTimeseries(num('days', 14)) });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/admin/audit') {
+        return sendJson(req, res, 200, { items: await adminListAudit(num('limit', 50)) });
+      }
+
+      // PATCH /api/v1/admin/links/:code  { status: "active" | "disabled" | "deleted" }
+      const linkMatch = /^\/api\/v1\/admin\/links\/([A-Za-z0-9_-]{1,32})$/.exec(url.pathname);
+      if (req.method === 'PATCH' && linkMatch) {
+        const code = linkMatch[1]!;
+        const body = (await readJson(req)) as { status?: string };
+        if (!body.status || !['active', 'disabled', 'deleted'].includes(body.status)) {
+          return sendJson(req, res, 400, {
+            error: {
+              code: 'VALIDATION_ERROR',
+              message: 'status must be active, disabled or deleted',
+            },
+          });
+        }
+        const ok = await adminSetLinkStatus(code, body.status as 'active' | 'disabled' | 'deleted');
+        if (!ok) {
+          return sendJson(req, res, 404, {
+            error: { code: 'NOT_FOUND', message: 'link not found' },
+          });
+        }
+        // Any status change invalidates the cache; the redirect service re-validates against Postgres.
+        await delKey(`url:${code}`).catch(() => {});
+        await adminWriteAudit(admin.user.email, `link.${body.status}`, code);
+        return sendJson(req, res, 200, { ok: true, shortCode: code, status: body.status });
+      }
+
+      // PATCH /api/v1/admin/users/:id  { isAdmin: boolean }
+      const userMatch = /^\/api\/v1\/admin\/users\/(\d{1,18})$/.exec(url.pathname);
+      if (req.method === 'PATCH' && userMatch) {
+        const id = userMatch[1]!;
+        const body = (await readJson(req)) as { isAdmin?: boolean };
+        if (typeof body.isAdmin !== 'boolean') {
+          return sendJson(req, res, 400, {
+            error: { code: 'VALIDATION_ERROR', message: 'isAdmin (boolean) required' },
+          });
+        }
+        if (id === admin.user.userId && body.isAdmin === false) {
+          return sendJson(req, res, 400, {
+            error: { code: 'VALIDATION_ERROR', message: 'you cannot remove your own admin access' },
+          });
+        }
+        const target = await adminSetUserAdmin(id, body.isAdmin);
+        if (!target) {
+          return sendJson(req, res, 404, {
+            error: { code: 'NOT_FOUND', message: 'user not found' },
+          });
+        }
+        await adminWriteAudit(
+          admin.user.email,
+          body.isAdmin ? 'user.promote' : 'user.demote',
+          target.email,
+        );
+        return sendJson(req, res, 200, { ok: true });
+      }
+      return sendJson(req, res, 404, {
+        error: { code: 'NOT_FOUND', message: 'unknown admin route' },
       });
     }
 

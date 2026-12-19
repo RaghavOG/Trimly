@@ -122,3 +122,87 @@ export async function adminOverview() {
 export async function adminHealth() {
   return apiFetch<{ status: string; checks: Record<string, boolean> }>('/ready', undefined, false);
 }
+
+export type AdminOverview = {
+  users: number;
+  usersToday: number;
+  admins: number;
+  totalLinks: number;
+  activeLinks: number;
+  disabledLinks: number;
+  deletedLinks: number;
+  expiredLinks: number;
+  linksToday: number;
+  totalClicks: number;
+  clicksToday: number;
+};
+export type AdminUser = {
+  id: string;
+  email: string;
+  displayName: string;
+  isAdmin: boolean;
+  emailVerified: boolean;
+  createdAt: string;
+  links: number;
+};
+export type AdminLink = {
+  shortCode: string;
+  longUrl: string;
+  status: 'active' | 'disabled' | 'deleted';
+  expiresAt: string | null;
+  createdAt: string;
+  owner: string | null;
+  clicks: number;
+};
+export type LinkStatus = AdminLink['status'];
+export type TopLink = { shortCode: string; clicks: number; longUrl: string; status: string };
+export type AuditRow = {
+  id: string;
+  admin: string;
+  action: string;
+  target: string;
+  detail: string | null;
+  at: string;
+};
+export type HealthReport = {
+  overall: 'pass' | 'fail';
+  checkedAt: string;
+  checks: Array<{ name: string; status: 'pass' | 'fail'; latencyMs: number; error?: string }>;
+};
+
+const qs = (o: Record<string, string | number | undefined>) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(o)) if (v !== undefined && v !== '') p.set(k, String(v));
+  const s = p.toString();
+  return s ? `?${s}` : '';
+};
+
+export const adminApi = {
+  overview: () => apiFetch<AdminOverview>('/api/v1/admin/overview'),
+  timeseries: (days = 14) =>
+    apiFetch<{ daily: Array<{ day: string; clicks: number }> }>(
+      `/api/v1/admin/timeseries${qs({ days })}`,
+    ),
+  topLinks: (limit = 8, days = 30) =>
+    apiFetch<{ items: TopLink[] }>(`/api/v1/admin/top-links${qs({ limit, days })}`),
+  users: (search: string, offset: number, limit = 15) =>
+    apiFetch<{ total: number; items: AdminUser[] }>(
+      `/api/v1/admin/users${qs({ search, offset, limit })}`,
+    ),
+  links: (search: string, status: string, offset: number, limit = 15) =>
+    apiFetch<{ total: number; items: AdminLink[] }>(
+      `/api/v1/admin/links${qs({ search, status, offset, limit })}`,
+    ),
+  setLinkStatus: (code: string, status: LinkStatus) =>
+    apiFetch<{ ok: true }>(`/api/v1/admin/links/${encodeURIComponent(code)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+  setUserAdmin: (id: string, isAdmin: boolean) =>
+    apiFetch<{ ok: true }>(`/api/v1/admin/users/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isAdmin }),
+    }),
+  audit: (limit = 50) => apiFetch<{ items: AuditRow[] }>(`/api/v1/admin/audit${qs({ limit })}`),
+  health: () => apiFetch<HealthReport>('/api/v1/health', undefined, false),
+};

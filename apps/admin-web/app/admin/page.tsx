@@ -2,61 +2,70 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Activity, LogOut, Shield, Users, Link as LinkIcon } from 'lucide-react';
-import { adminHealth, adminMe, adminOverview, clearSession } from '@/lib/api';
+import {
+  Activity,
+  BarChart3,
+  HeartPulse,
+  Link as LinkIcon,
+  LogOut,
+  Shield,
+  Users,
+} from 'lucide-react';
+import { adminMe, clearSession } from '@/lib/api';
+import {
+  ActivityPanel,
+  LinksPanel,
+  OverviewPanel,
+  SystemPanel,
+  UsersPanel,
+} from '@/components/panels';
+import { muted } from '@/components/ui';
 
-type Overview = {
-  users: number;
-  totalLinks: number;
-  activeLinks: number;
-};
+const TABS = [
+  { id: 'overview', label: 'Overview', icon: BarChart3 },
+  { id: 'links', label: 'Links', icon: LinkIcon },
+  { id: 'users', label: 'Users', icon: Users },
+  { id: 'activity', label: 'Activity', icon: Activity },
+  { id: 'system', label: 'System', icon: HeartPulse },
+] as const;
+type TabId = (typeof TABS)[number]['id'];
 
 export default function AdminDashboardPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
-  const [overview, setOverview] = useState<Overview>({ users: 0, totalLinks: 0, activeLinks: 0 });
-  const [ready, setReady] = useState<'checking' | 'ok' | 'fail'>('checking');
+  const [tab, setTab] = useState<TabId>('overview');
+  const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
-    let mounted = true;
-    Promise.all([
-      adminMe(),
-      adminOverview(),
-      // A failing health probe must never log the admin out.
-      adminHealth().catch(() => ({ status: 'fail', checks: {} })),
-    ])
-      .then(([me, ov, health]) => {
-        if (!mounted) return;
-        setEmail(me.user.email);
-        setOverview(ov);
-        setReady(health.status === 'ok' ? 'ok' : 'fail');
-      })
+    const saved = window.localStorage.getItem('trimly_admin_tab') as TabId | null;
+    if (saved && TABS.some((t) => t.id === saved)) setTab(saved);
+    adminMe()
+      .then((me) => setEmail(me.user.email))
       .catch(() => {
         clearSession();
         router.replace('/admin/login');
       });
-    return () => {
-      mounted = false;
-    };
   }, [router]);
 
+  function select(t: TabId) {
+    setTab(t);
+    window.localStorage.setItem('trimly_admin_tab', t);
+  }
   function logout() {
     clearSession();
     router.replace('/admin/login');
   }
 
   return (
-    <main className="min-h-screen p-6">
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="card p-5 flex items-center justify-between">
-          <div>
-            <div className="flex items-center gap-2 text-lg font-semibold">
-              <Shield className="h-5 w-5 text-brand-600" />
-              <span>Trimly Admin</span>
+    <main className="min-h-screen p-4 md:p-6">
+      <div className="mx-auto max-w-6xl space-y-5">
+        <header className="card flex items-center justify-between p-4">
+          <div className="flex items-center gap-3">
+            <Shield className="h-5 w-5 text-brand-600" />
+            <div>
+              <div className="font-semibold">Trimly Admin</div>
+              <div className={`text-xs ${muted}`}>{email || 'Checking session…'}</div>
             </div>
-            <p className="text-sm text-[hsl(var(--muted-foreground))] mt-1">
-              {email || 'Checking admin session...'}
-            </p>
           </div>
           <button className="btn-secondary" onClick={logout}>
             <LogOut className="h-4 w-4" />
@@ -64,44 +73,28 @@ export default function AdminDashboardPage() {
           </button>
         </header>
 
-        <section className="grid gap-4 md:grid-cols-3">
-          <div className="card p-5">
-            <p className="text-sm text-[hsl(var(--muted-foreground))]">Users</p>
-            <p className="mt-2 text-3xl font-semibold">{overview.users}</p>
-            <Users className="mt-3 h-4 w-4 text-brand-600" />
-          </div>
-          <div className="card p-5">
-            <p className="text-sm text-[hsl(var(--muted-foreground))]">Total Links</p>
-            <p className="mt-2 text-3xl font-semibold">{overview.totalLinks}</p>
-            <LinkIcon className="mt-3 h-4 w-4 text-brand-600" />
-          </div>
-          <div className="card p-5">
-            <p className="text-sm text-[hsl(var(--muted-foreground))]">Active Links</p>
-            <p className="mt-2 text-3xl font-semibold">{overview.activeLinks}</p>
-            <Activity className="mt-3 h-4 w-4 text-brand-600" />
-          </div>
-        </section>
-
-        <section className="card p-5">
-          <h2 className="text-lg font-semibold">Readiness</h2>
-          <p className="mt-2 text-sm">
-            Status:{' '}
-            <span
-              className={
-                ready === 'ok'
-                  ? 'text-emerald-500'
-                  : ready === 'fail'
-                    ? 'text-red-400'
-                    : 'text-amber-500'
-              }
+        <nav className="flex gap-1 overflow-x-auto border-b border-[hsl(var(--border))]">
+          {TABS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              onClick={() => select(id)}
+              className={`flex items-center gap-2 whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium transition-colors ${
+                tab === id
+                  ? 'border-[hsl(var(--brand))] text-[hsl(var(--foreground))]'
+                  : `border-transparent ${muted} hover:text-[hsl(var(--foreground))]`
+              }`}
             >
-              {ready}
-            </span>
-          </p>
-          <p className="mt-2 text-xs text-[hsl(var(--muted-foreground))]">
-            This app expects API-side admin enforcement via `ADMIN_EMAILS` / `TRIMLY_ADMIN_EMAILS`.
-          </p>
-        </section>
+              <Icon className="h-4 w-4" />
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        {tab === 'overview' && <OverviewPanel key={refreshKey} />}
+        {tab === 'links' && <LinksPanel onChanged={() => setRefreshKey((k) => k + 1)} />}
+        {tab === 'users' && <UsersPanel me={email} />}
+        {tab === 'activity' && <ActivityPanel />}
+        {tab === 'system' && <SystemPanel />}
       </div>
     </main>
   );

@@ -3,7 +3,7 @@
 import { FormEvent, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Shield } from 'lucide-react';
-import { adminLogin, setSession } from '@/lib/api';
+import { adminLogin, setSession, adminMe, clearSession } from '@/lib/api';
 
 export default function AdminLoginPage() {
   const router = useRouter();
@@ -19,6 +19,12 @@ export default function AdminLoginPage() {
     try {
       const data = await adminLogin(email, password);
       setSession(data.accessToken, data.refreshToken);
+      try {
+        await adminMe();
+      } catch {
+        clearSession();
+        throw new Error('This account does not have admin access.');
+      }
       router.replace('/admin');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
@@ -36,7 +42,7 @@ export default function AdminLoginPage() {
         </div>
         <h1 className="text-2xl font-semibold">Admin Sign In</h1>
         <p className="text-sm text-[hsl(var(--muted-foreground))]">
-          Production-style admin access uses API-side allowlist (`ADMIN_EMAILS`).
+          Sign in to manage links, users and system health.
         </p>
         <div>
           <label htmlFor="email" className="label">
@@ -46,6 +52,8 @@ export default function AdminLoginPage() {
             id="email"
             className="input"
             type="email"
+            autoComplete="username"
+            placeholder="you@company.com"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             required
@@ -59,6 +67,7 @@ export default function AdminLoginPage() {
             id="password"
             className="input"
             type="password"
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required

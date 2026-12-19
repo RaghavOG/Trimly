@@ -1,0 +1,73 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+@import 'tailwindcss';
+@config "../tailwind.config.ts";
+
+@layer base {
+  :root {
+    --background: 50 24% 95%;
+    --card: 50 37% 97%;
+    --foreground: 60 3% 8%;
+    --muted: 51 18% 92%;
+    --muted-foreground: 48 4% 37%;
+    --border: 48 24% 90%;
+    --input: 50 37% 97%;
+    --accent: 50 20% 90%;
+    --ring: 201 84% 58%;
+    --brand: 18 55% 52%;
+  }
+
+  * {
+    border-color: hsl(var(--border));
+  }
+
+  body {
+    font-family: Inter, system-ui, sans-serif;
+    background: hsl(var(--background));
+    color: hsl(var(--foreground));
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-xl border;
+    background: hsl(var(--card));
+    border-color: hsl(var(--border));
+    box-shadow: 0 0 0 1px hsl(var(--border) / 0.8);
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium text-white transition-colors;
+    background: hsl(var(--brand));
+  }
+
+  .btn-primary:hover {
+    background: hsl(var(--brand) / 0.92);
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-colors;
+    background: hsl(var(--muted));
+    color: hsl(var(--foreground));
+  }
+
+  .btn-secondary:hover {
+    background: hsl(var(--accent));
+  }
+
+  .input {
+    @apply h-10 w-full rounded-lg border px-3 py-2 text-sm outline-none transition-colors;
+    background: hsl(var(--input));
+    color: hsl(var(--foreground));
+  }
+
+  .input:focus {
+    border-color: hsl(var(--ring));
+    box-shadow: 0 0 0 2px hsl(var(--ring) / 0.2);
+  }
+
+  .label {
+    @apply mb-2 block text-sm font-medium;
+    color: hsl(var(--foreground));
+  }
+}

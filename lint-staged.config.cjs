@@ -1,7 +1,5 @@
-/** @type {import('lint-staged').LintStagedConfig} */
+/** @type {import('lint-staged').Configuration} */
 module.exports = {
-  concurrent: true,
-  "*.{js,jsx,ts,tsx,json,md,css,scss,yml,yaml}": ["prettier --check"],
+  "*.{js,jsx,ts,tsx,json,md,css,scss,yml,yaml}": ["prettier --write"],
   "*.{ts,tsx}": ["eslint --fix"],
 };
-

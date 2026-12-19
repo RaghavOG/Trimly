@@ -1,10 +1,10 @@
-import { Pool } from "pg";
+import { Pool } from 'pg';
 
 let pool: Pool | null = null;
 
 function getDatabaseUrl() {
   const url = process.env.POSTGRES_URL;
-  if (!url) throw new Error("Missing POSTGRES_URL");
+  if (!url) throw new Error('Missing POSTGRES_URL');
   return url;
 }
 
@@ -12,7 +12,12 @@ export function getPool(): Pool {
   if (pool) return pool;
   pool = new Pool({
     connectionString: getDatabaseUrl(),
+    max: Number(process.env.PG_POOL_MAX ?? '20'),
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 5_000,
+    statement_timeout: Number(process.env.PG_STATEMENT_TIMEOUT_MS ?? '10000'),
   });
+  pool.on('error', (err) => console.error('[trimly/db] idle client error', err.message));
   return pool;
 }
 
@@ -39,6 +44,10 @@ export async function initDb() {
   await p.query(`
     ALTER TABLE users
     ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT false;
+  `);
+  await p.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS is_admin BOOLEAN NOT NULL DEFAULT false;
   `);
 
   await p.query(`
@@ -82,6 +91,13 @@ export async function initDb() {
   `);
 
   await p.query(`
+    CREATE TABLE IF NOT EXISTS id_segments (
+      tag TEXT PRIMARY KEY,
+      next_id BIGINT NOT NULL
+    );
+  `);
+
+  await p.query(`
     CREATE TABLE IF NOT EXISTS analytics_events (
       event_id TEXT PRIMARY KEY,
       short_code VARCHAR(32) NOT NULL,
@@ -103,7 +119,7 @@ export async function initDb() {
 export type UrlLookupRow = {
   shortCode: string;
   longUrl: string;
-  status: "active" | "disabled" | "deleted";
+  status: 'active' | 'disabled' | 'deleted';
   expiresAt: Date | null;
 };
 
@@ -119,7 +135,7 @@ export async function insertUrlMapping(params: {
     INSERT INTO url_mappings (short_code, long_url, expires_at, user_id)
     VALUES ($1, $2, $3, $4)
     `,
-    [params.shortCode, params.longUrl, params.expiresAt, params.userId]
+    [params.shortCode, params.longUrl, params.expiresAt, params.userId],
   );
 }
 
@@ -131,7 +147,7 @@ export async function getUrlMappingForRedirect(shortCode: string): Promise<UrlLo
     FROM url_mappings
     WHERE short_code = $1
     `,
-    [shortCode]
+    [shortCode],
   );
 
   if (res.rowCount !== 1) return null;
@@ -154,14 +170,34 @@ export async function disableUrlMappingForUser(shortCode: string, userId: string
     WHERE short_code = $1
       AND user_id = $2
     `,
-    [shortCode, userId]
+    [shortCode, userId],
   );
   return (res.rowCount ?? 0) > 0;
 }
 
+/**
+ * Atomically reserves [start, end) from a named counter. One round-trip per `size` ids;
+ * crashes only waste the unused part of a block, never reuse it.
+ */
+export async function leaseIdBlock(
+  tag: string,
+  size: number,
+): Promise<{ start: bigint; end: bigint }> {
+  const p = getPool();
+  const res = await p.query(
+    `
+    INSERT INTO id_segments (tag, next_id) VALUES ($1, $2::BIGINT)
+    ON CONFLICT (tag) DO UPDATE SET next_id = id_segments.next_id + $2::BIGINT
+    RETURNING (next_id - $2::BIGINT)::TEXT AS start, next_id::TEXT AS "end"
+    `,
+    [tag, size],
+  );
+  return { start: BigInt(res.rows[0].start), end: BigInt(res.rows[0].end) };
+}
+
 export async function pingDb(): Promise<boolean> {
   const p = getPool();
-  await p.query("SELECT 1");
+  await p.query('SELECT 1');
   return true;
 }
 
@@ -173,7 +209,7 @@ export async function recordClickEvent(params: {
   const p = getPool();
   const client = await p.connect();
   try {
-    await client.query("BEGIN");
+    await client.query('BEGIN');
 
     const inserted = await client.query(
       `
@@ -181,12 +217,12 @@ export async function recordClickEvent(params: {
       VALUES ($1, $2, $3)
       ON CONFLICT (event_id) DO NOTHING
       `,
-      [params.eventId, params.shortCode, params.occurredAt]
+      [params.eventId, params.shortCode, params.occurredAt],
     );
 
     // Idempotency: if duplicate event_id, do not update aggregates.
     if (inserted.rowCount === 0) {
-      await client.query("ROLLBACK");
+      await client.query('ROLLBACK');
       return;
     }
 
@@ -197,12 +233,67 @@ export async function recordClickEvent(params: {
       ON CONFLICT (short_code, day)
       DO UPDATE SET clicks = analytics_daily_aggregate.clicks + 1
       `,
-      [params.shortCode, params.occurredAt]
+      [params.shortCode, params.occurredAt],
     );
 
-    await client.query("COMMIT");
+    await client.query('COMMIT');
   } catch (err) {
-    await client.query("ROLLBACK");
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export type ClickRecord = { eventId: string; shortCode: string; occurredAt: Date };
+
+/**
+ * Batched, idempotent click ingest: one INSERT ... ON CONFLICT DO NOTHING for the raw events and one
+ * aggregate upsert built only from rows that were really new (replays never double count).
+ */
+export async function recordClickBatch(clicks: ClickRecord[]): Promise<number> {
+  if (clicks.length === 0) return 0;
+  // Dedupe inside the batch: ON CONFLICT cannot touch the same key twice in one statement.
+  const unique = [...new Map(clicks.map((c) => [c.eventId, c])).values()];
+  const client = await getPool().connect();
+  try {
+    await client.query('BEGIN');
+    const inserted = await client.query(
+      `
+      INSERT INTO analytics_events (event_id, short_code, occurred_at)
+      SELECT * FROM unnest($1::TEXT[], $2::VARCHAR[], $3::TIMESTAMPTZ[])
+      ON CONFLICT (event_id) DO NOTHING
+      RETURNING short_code, occurred_at::DATE AS day
+      `,
+      [
+        unique.map((c) => c.eventId),
+        unique.map((c) => c.shortCode),
+        unique.map((c) => c.occurredAt),
+      ],
+    );
+    if ((inserted.rowCount ?? 0) > 0) {
+      const counts = new Map<string, { code: string; day: string; n: number }>();
+      for (const r of inserted.rows) {
+        const day = r.day instanceof Date ? r.day.toISOString().slice(0, 10) : String(r.day);
+        const k = `${r.short_code}|${day}`;
+        const e = counts.get(k) ?? { code: r.short_code, day, n: 0 };
+        e.n++;
+        counts.set(k, e);
+      }
+      const rows = [...counts.values()].sort((a, b) => (a.code + a.day < b.code + b.day ? -1 : 1)); // stable lock order
+      await client.query(
+        `
+        INSERT INTO analytics_daily_aggregate (short_code, day, clicks)
+        SELECT * FROM unnest($1::VARCHAR[], $2::DATE[], $3::BIGINT[])
+        ON CONFLICT (short_code, day) DO UPDATE SET clicks = analytics_daily_aggregate.clicks + EXCLUDED.clicks
+        `,
+        [rows.map((r) => r.code), rows.map((r) => r.day), rows.map((r) => r.n)],
+      );
+    }
+    await client.query('COMMIT');
+    return inserted.rowCount ?? 0;
+  } catch (err) {
+    await client.query('ROLLBACK');
     throw err;
   } finally {
     client.release();
@@ -222,7 +313,7 @@ export async function getClickStats(shortCode: string): Promise<{
     FROM analytics_daily_aggregate
     WHERE short_code = $1
     `,
-    [shortCode]
+    [shortCode],
   );
   const totalClicks = Number(totalRes.rows[0]?.clicks ?? 0);
 
@@ -234,7 +325,7 @@ export async function getClickStats(shortCode: string): Promise<{
     ORDER BY day DESC
     LIMIT 30
     `,
-    [shortCode]
+    [shortCode],
   );
 
   return {
@@ -253,6 +344,7 @@ export type UserRow = {
   passwordHash: string;
   displayName: string;
   avatarUrl: string | null;
+  isAdmin: boolean;
 };
 
 export async function createUser(params: {
@@ -266,17 +358,18 @@ export async function createUser(params: {
     `
     INSERT INTO users (email, password_hash, display_name, avatar_url)
     VALUES ($1, $2, $3, $4)
-    RETURNING id::TEXT AS id, email, password_hash, display_name, avatar_url
+    RETURNING id::TEXT AS id, email, password_hash, display_name, avatar_url, is_admin
     `,
-    [params.email.toLowerCase(), params.passwordHash, params.displayName.trim(), params.avatarUrl]
+    [params.email.toLowerCase(), params.passwordHash, params.displayName.trim(), params.avatarUrl],
   );
   const row = res.rows[0];
   return {
     id: row.id,
     email: row.email,
     passwordHash: row.password_hash,
-    displayName: row.display_name ?? "",
+    displayName: row.display_name ?? '',
     avatarUrl: row.avatar_url ?? null,
+    isAdmin: Boolean(row.is_admin),
   };
 }
 
@@ -284,11 +377,11 @@ export async function findUserByEmail(email: string): Promise<UserRow | null> {
   const p = getPool();
   const res = await p.query(
     `
-    SELECT id::TEXT AS id, email, password_hash, display_name, avatar_url
+    SELECT id::TEXT AS id, email, password_hash, display_name, avatar_url, is_admin
     FROM users
     WHERE email = $1
     `,
-    [email.toLowerCase()]
+    [email.toLowerCase()],
   );
   if (res.rowCount !== 1) return null;
   const row = res.rows[0];
@@ -296,8 +389,9 @@ export async function findUserByEmail(email: string): Promise<UserRow | null> {
     id: row.id,
     email: row.email,
     passwordHash: row.password_hash,
-    displayName: row.display_name ?? "",
+    displayName: row.display_name ?? '',
     avatarUrl: row.avatar_url ?? null,
+    isAdmin: Boolean(row.is_admin),
   };
 }
 
@@ -307,6 +401,7 @@ export type PublicUserProfile = {
   displayName: string;
   avatarUrl: string | null;
   emailVerified: boolean;
+  isAdmin: boolean;
   createdAt: string;
 };
 
@@ -320,30 +415,32 @@ export async function findUserById(userId: string): Promise<PublicUserProfile | 
       display_name,
       avatar_url,
       email_verified,
+      is_admin,
       created_at
     FROM users
     WHERE id = $1
     `,
-    [userId]
+    [userId],
   );
   if (res.rowCount !== 1) return null;
   const row = res.rows[0];
   return {
     id: row.id,
     email: row.email,
-    displayName: row.display_name ?? "",
+    displayName: row.display_name ?? '',
     avatarUrl: row.avatar_url ?? null,
     emailVerified: Boolean(row.email_verified),
+    isAdmin: Boolean(row.is_admin),
     createdAt: new Date(row.created_at).toISOString(),
   };
 }
 
 export async function updateUserProfile(
   userId: string,
-  params: { displayName?: string; avatarUrl?: string | null }
+  params: { displayName?: string; avatarUrl?: string | null },
 ): Promise<PublicUserProfile | null> {
   const p = getPool();
-  const updates: string[] = ["updated_at = now()"];
+  const updates: string[] = ['updated_at = now()'];
   const values: unknown[] = [];
   let i = 1;
   if (params.displayName !== undefined) {
@@ -361,22 +458,36 @@ export async function updateUserProfile(
   const res = await p.query(
     `
     UPDATE users
-    SET ${updates.join(", ")}
+    SET ${updates.join(', ')}
     WHERE id = $${i}
-    RETURNING id::TEXT AS id, email, display_name, avatar_url, email_verified, created_at
+    RETURNING id::TEXT AS id, email, display_name, avatar_url, email_verified, is_admin, created_at
     `,
-    values
+    values,
   );
   if (res.rowCount !== 1) return null;
   const row = res.rows[0];
   return {
     id: row.id,
     email: row.email,
-    displayName: row.display_name ?? "",
+    displayName: row.display_name ?? '',
     avatarUrl: row.avatar_url ?? null,
     emailVerified: Boolean(row.email_verified),
+    isAdmin: Boolean(row.is_admin),
     createdAt: new Date(row.created_at).toISOString(),
   };
+}
+
+export async function setUserAdminByEmail(email: string, isAdmin = true): Promise<boolean> {
+  const p = getPool();
+  const res = await p.query(
+    `
+    UPDATE users
+    SET is_admin = $1, updated_at = now()
+    WHERE lower(email) = lower($2)
+    `,
+    [isAdmin, email],
+  );
+  return (res.rowCount ?? 0) > 0;
 }
 
 export async function insertRefreshToken(params: {
@@ -390,11 +501,13 @@ export async function insertRefreshToken(params: {
     INSERT INTO refresh_tokens (user_id, token_hash, expires_at)
     VALUES ($1, $2, $3)
     `,
-    [params.userId, params.tokenHash, params.expiresAt]
+    [params.userId, params.tokenHash, params.expiresAt],
   );
 }
 
-export async function findValidRefreshToken(tokenHash: string): Promise<{ id: string; userId: string } | null> {
+export async function findValidRefreshToken(
+  tokenHash: string,
+): Promise<{ id: string; userId: string } | null> {
   const p = getPool();
   const res = await p.query(
     `
@@ -404,7 +517,7 @@ export async function findValidRefreshToken(tokenHash: string): Promise<{ id: st
       AND expires_at > now()
       AND revoked_at IS NULL
     `,
-    [tokenHash]
+    [tokenHash],
   );
   if (res.rowCount !== 1) return null;
   return { id: res.rows[0].id, userId: res.rows[0].user_id };
@@ -418,7 +531,7 @@ export async function revokeRefreshTokenByHash(tokenHash: string): Promise<boole
     SET revoked_at = now()
     WHERE token_hash = $1 AND revoked_at IS NULL
     `,
-    [tokenHash]
+    [tokenHash],
   );
   return (res.rowCount ?? 0) > 0;
 }
@@ -431,7 +544,7 @@ export async function revokeAllRefreshTokensForUser(userId: string): Promise<voi
     SET revoked_at = now()
     WHERE user_id = $1 AND revoked_at IS NULL
     `,
-    [userId]
+    [userId],
   );
 }
 
@@ -450,7 +563,7 @@ export async function upsertPasswordResetToken(params: {
       expires_at = EXCLUDED.expires_at,
       created_at = now()
     `,
-    [params.userId, params.tokenHash, params.expiresAt]
+    [params.userId, params.tokenHash, params.expiresAt],
   );
 }
 
@@ -463,7 +576,7 @@ export async function takePasswordResetToken(tokenHash: string): Promise<string 
     WHERE token_hash = $1 AND expires_at > now()
     RETURNING user_id::TEXT AS user_id
     `,
-    [tokenHash]
+    [tokenHash],
   );
   if (res.rowCount !== 1) return null;
   return res.rows[0].user_id as string;
@@ -471,13 +584,20 @@ export async function takePasswordResetToken(tokenHash: string): Promise<string 
 
 export async function updateUserPasswordHash(userId: string, passwordHash: string): Promise<void> {
   const p = getPool();
-  await p.query(`UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2`, [passwordHash, userId]);
+  await p.query(`UPDATE users SET password_hash = $1, updated_at = now() WHERE id = $2`, [
+    passwordHash,
+    userId,
+  ]);
 }
 
 export async function getClickStatsForUser(
   shortCode: string,
-  userId: string
-): Promise<{ shortCode: string; clicks: number; daily: Array<{ day: string; clicks: number }> } | null> {
+  userId: string,
+): Promise<{
+  shortCode: string;
+  clicks: number;
+  daily: Array<{ day: string; clicks: number }>;
+} | null> {
   const p = getPool();
   const ownership = await p.query(
     `
@@ -485,7 +605,7 @@ export async function getClickStatsForUser(
     FROM url_mappings
     WHERE short_code = $1 AND user_id = $2
     `,
-    [shortCode, userId]
+    [shortCode, userId],
   );
   if (ownership.rowCount !== 1) return null;
   return getClickStats(shortCode);
@@ -494,7 +614,7 @@ export async function getClickStatsForUser(
 export type UserLinkRow = {
   shortCode: string;
   longUrl: string;
-  status: "active" | "disabled" | "deleted";
+  status: 'active' | 'disabled' | 'deleted';
   expiresAt: Date | null;
   createdAt: Date;
   clicks: number;
@@ -509,7 +629,7 @@ export async function listLinksForUser(params: {
   const p = getPool();
   const limit = Math.max(1, Math.min(100, params.limit ?? 20));
   const offset = Math.max(0, params.offset ?? 0);
-  const search = (params.search ?? "").trim();
+  const search = (params.search ?? '').trim();
 
   const whereClause = search
     ? `WHERE u.user_id = $1 AND (u.short_code ILIKE $2 OR u.long_url ILIKE $2)`
@@ -522,7 +642,7 @@ export async function listLinksForUser(params: {
     FROM url_mappings u
     ${whereClause}
     `,
-    args
+    args,
   );
 
   const listArgs = [...args, limit, offset];
@@ -543,7 +663,7 @@ export async function listLinksForUser(params: {
     LIMIT $${args.length + 1}
     OFFSET $${args.length + 2}
     `,
-    listArgs
+    listArgs,
   );
 
   return {
@@ -570,16 +690,16 @@ export async function getDashboardSummaryForUser(userId: string): Promise<{
   const res = await p.query(
     `
     SELECT
-      COUNT(*)::BIGINT AS total_links,
-      COUNT(*) FILTER (WHERE u.status = 'active' AND (u.expires_at IS NULL OR u.expires_at > now()))::BIGINT AS active_links,
-      COUNT(*) FILTER (WHERE u.status <> 'active' OR (u.expires_at IS NOT NULL AND u.expires_at <= now()))::BIGINT AS expired_links,
+      COUNT(DISTINCT u.short_code)::BIGINT AS total_links,
+      COUNT(DISTINCT u.short_code) FILTER (WHERE u.status = 'active' AND (u.expires_at IS NULL OR u.expires_at > now()))::BIGINT AS active_links,
+      COUNT(DISTINCT u.short_code) FILTER (WHERE u.status <> 'active' OR (u.expires_at IS NOT NULL AND u.expires_at <= now()))::BIGINT AS expired_links,
       COALESCE(SUM(a.clicks), 0)::BIGINT AS total_clicks,
       COALESCE(SUM(CASE WHEN a.day = CURRENT_DATE THEN a.clicks ELSE 0 END), 0)::BIGINT AS clicks_today
     FROM url_mappings u
     LEFT JOIN analytics_daily_aggregate a ON a.short_code = u.short_code
     WHERE u.user_id = $1
     `,
-    [userId]
+    [userId],
   );
   const row = res.rows[0] ?? {};
   return {
@@ -607,8 +727,7 @@ export async function getClicksTimeseriesForUser(params: {
     GROUP BY a.day
     ORDER BY a.day ASC
     `,
-    [params.userId, days]
+    [params.userId, days],
   );
   return res.rows.map((r) => ({ day: r.day, clicks: Number(r.clicks ?? 0) }));
 }
-

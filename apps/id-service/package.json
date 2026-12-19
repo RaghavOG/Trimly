@@ -10,7 +10,6 @@
   "dependencies": {
     "@trimly/base62": "workspace:*",
     "@trimly/logger": "workspace:*",
-    "@trimly/snowflakes": "workspace:*",
-    "prom-client": "15.1.3"
+    "@trimly/snowflakes": "workspace:*"
   }
 }

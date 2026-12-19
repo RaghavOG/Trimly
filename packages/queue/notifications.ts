@@ -1,14 +1,14 @@
-import { Kafka, type Producer } from "kafkajs";
+import { Kafka, type Producer } from 'kafkajs';
 
 export type NotificationEvent = {
   type:
-    | "welcome"
-    | "link_expiry_warning"
-    | "link_milestone"
-    | "suspicious_traffic"
-    | "password_reset"
-    | "password_changed"
-    | "email_verification";
+    | 'welcome'
+    | 'link_expiry_warning'
+    | 'link_milestone'
+    | 'suspicious_traffic'
+    | 'password_reset'
+    | 'password_changed'
+    | 'email_verification';
   userId: string;
   email: string;
   displayName?: string;
@@ -22,14 +22,14 @@ function getKafkaBrokers(): string[] | null {
   const brokers = process.env.KAFKA_BROKERS;
   if (!brokers) return null;
   const list = brokers
-    .split(",")
+    .split(',')
     .map((x) => x.trim())
     .filter(Boolean);
   return list.length ? list : null;
 }
 
 function getNotificationsTopic() {
-  return process.env.KAFKA_NOTIFICATIONS_TOPIC ?? "trimly.notifications";
+  return process.env.KAFKA_NOTIFICATIONS_TOPIC ?? 'trimly.notifications';
 }
 
 let producer: Producer | null = null;
@@ -38,8 +38,8 @@ let producerReady = false;
 async function getProducer() {
   if (producer) return producer;
   const kafka = new Kafka({
-    clientId: "trimly-notifications-producer",
-    brokers: getKafkaBrokers(),
+    clientId: 'trimly-notifications-producer',
+    brokers: getKafkaBrokers() ?? [],
   });
   producer = kafka.producer({
     retry: {
@@ -71,6 +71,6 @@ export async function publishNotification(event: NotificationEvent): Promise<voi
       messages: [{ key: event.userId, value: payload }],
     });
   } catch (err) {
-    console.error("[trimly/queue] publishNotification failed", err);
+    console.error('[trimly/queue] publishNotification failed', err);
   }
 }

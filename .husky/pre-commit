@@ -1,5 +1,3 @@
-#!/usr/bin/env sh
-. "$(dirname -- "$0")/_/husky.sh"
 
-pnpm lint-staged --config lint-staged.config.cjs
+pnpm lint-staged --no-stash --config lint-staged.config.cjs
 

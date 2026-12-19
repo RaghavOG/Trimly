@@ -1,13 +1,14 @@
-import http from "node:http";
-import { createHash, randomBytes } from "node:crypto";
-import { URL } from "node:url";
-import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
-import type { JwtPayload, SignOptions } from "jsonwebtoken";
-import { v2 as cloudinary } from "cloudinary";
-import { logger } from "@trimly/logger";
+import http from 'node:http';
+import { createHash, randomBytes } from 'node:crypto';
+import { URL } from 'node:url';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import type { JwtPayload, SignOptions } from 'jsonwebtoken';
+import { v2 as cloudinary } from 'cloudinary';
+import { logger } from '@trimly/logger';
 import {
   initDb,
+  getPool,
   insertUrlMapping,
   disableUrlMappingForUser,
   pingDb,
@@ -26,101 +27,163 @@ import {
   upsertPasswordResetToken,
   takePasswordResetToken,
   updateUserPasswordHash,
-} from "@trimly/db";
-import { setString, delKey, pingRedis, rateLimitAllow } from "@trimly/cache";
-import { publishNotification } from "@trimly/queue/notifications";
-import { pingKafka } from "@trimly/queue/health";
-import { createSnowflakeGenerator } from "@trimly/snowflakes";
-import { encodeBase62 } from "@trimly/base62";
+  setUserAdminByEmail,
+  leaseIdBlock,
+} from '@trimly/db';
+import { setString, delKey, pingRedis, rateLimitAllow } from '@trimly/cache';
+import { publishNotification } from '@trimly/queue/notifications';
+import { pingKafka } from '@trimly/queue/health';
+import { createCodec, createRangeAllocator, KEYSPACE } from '@trimly/shortcode';
 
-const PORT = Number(process.env.PORT ?? "3001");
-const ID_SERVICE_URL = process.env.ID_SERVICE_URL ?? "http://id-service:3003/internal/id";
-const ID_SERVICE_TIMEOUT_MS = Number(process.env.ID_SERVICE_TIMEOUT_MS ?? "3000");
-/** Must differ from id-service `MACHINE_ID` when both run Snowflake locally (0..1023). */
-const API_SNOWFLAKE_MACHINE_ID = Number(process.env.API_SNOWFLAKE_MACHINE_ID ?? "42");
-const RATE_LIMIT_AUTH_PER_MIN = Number(process.env.RATE_LIMIT_AUTH_PER_MIN ?? "30");
-const RATE_LIMIT_SHORTEN_PER_MIN = Number(process.env.RATE_LIMIT_SHORTEN_PER_MIN ?? "60");
+const PORT = Number(process.env.PORT ?? '3001');
+/** Secret that scrambles the counter -> code permutation. MUST be set (and never changed) in production. */
+const SHORTCODE_SECRET = Number(process.env.SHORTCODE_SECRET ?? '123456789') >>> 0;
+const SHORTCODE_BLOCK_SIZE = Math.max(1, Number(process.env.SHORTCODE_BLOCK_SIZE ?? '100000'));
+const RATE_LIMIT_AUTH_PER_MIN = Number(process.env.RATE_LIMIT_AUTH_PER_MIN ?? '30');
+const RATE_LIMIT_SHORTEN_PER_MIN = Number(process.env.RATE_LIMIT_SHORTEN_PER_MIN ?? '60');
 const RATE_LIMIT_WINDOW_SEC = 60;
-const BASE_URL = process.env.BASE_URL ?? "http://localhost:80";
-const REDIRECT_READY_URL = process.env.REDIRECT_READY_URL ?? "http://redirect-service:3002/readyz";
-const ANALYTICS_READY_URL = process.env.ANALYTICS_READY_URL ?? "http://analytics-service:3004/readyz";
-const ID_READY_URL = process.env.ID_READY_URL ?? "http://id-service:3003/readyz";
-const JWT_SECRET = process.env.JWT_SECRET ?? "dev-insecure-jwt-secret";
+const BASE_URL = process.env.BASE_URL ?? 'http://localhost:80';
+const REDIRECT_READY_URL = process.env.REDIRECT_READY_URL ?? 'http://redirect-service:3002/readyz';
+const ANALYTICS_READY_URL =
+  process.env.ANALYTICS_READY_URL ?? 'http://analytics-service:3004/readyz';
+const JWT_SECRET = process.env.JWT_SECRET ?? 'dev-insecure-jwt-secret';
 /** Short-lived access token (prefer JWT_ACCESS_EXPIRES_IN; JWT_EXPIRES_IN kept for backward compatibility). */
 const JWT_ACCESS_EXPIRES_IN =
-  process.env.JWT_ACCESS_EXPIRES_IN ?? process.env.JWT_EXPIRES_IN ?? "15m";
+  process.env.JWT_ACCESS_EXPIRES_IN ?? process.env.JWT_EXPIRES_IN ?? '15m';
 const REFRESH_TOKEN_PEPPER = process.env.REFRESH_TOKEN_PEPPER ?? JWT_SECRET;
 const PASSWORD_RESET_PEPPER = process.env.PASSWORD_RESET_PEPPER ?? REFRESH_TOKEN_PEPPER;
-const REFRESH_TOKEN_TTL_DAYS = Math.max(1, Number(process.env.REFRESH_TOKEN_TTL_DAYS ?? "30"));
-const PASSWORD_RESET_TTL_MIN = Math.max(15, Number(process.env.PASSWORD_RESET_TTL_MIN ?? "60"));
-const CORS_ORIGIN = process.env.CORS_ORIGIN ?? "http://localhost:3000";
+const REFRESH_TOKEN_TTL_DAYS = Math.max(1, Number(process.env.REFRESH_TOKEN_TTL_DAYS ?? '30'));
+const PASSWORD_RESET_TTL_MIN = Math.max(15, Number(process.env.PASSWORD_RESET_TTL_MIN ?? '60'));
+const CORS_ORIGIN = process.env.CORS_ORIGIN ?? 'http://localhost:3000';
+const ADMIN_WEB_ORIGIN = process.env.ADMIN_WEB_ORIGIN ?? 'http://localhost:3006';
+const CORS_ORIGINS = (process.env.CORS_ORIGINS ?? `${CORS_ORIGIN},${ADMIN_WEB_ORIGIN}`)
+  .split(',')
+  .map((x) => x.trim())
+  .filter(Boolean);
+const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? process.env.TRIMLY_ADMIN_EMAILS ?? '')
+  .split(',')
+  .map((x) => x.trim().toLowerCase())
+  .filter(Boolean);
+const ADMIN_BOOTSTRAP_EMAIL = (
+  process.env.ADMIN_BOOTSTRAP_EMAIL ??
+  process.env.ADMIN_BOOTSTRAP_USER_EMAIL ??
+  ''
+).trim();
 /** Public web app origin for password-reset links (defaults to CORS_ORIGIN). */
-const WEB_APP_URL = (process.env.WEB_URL ?? process.env.TRIMLY_WEB_URL ?? CORS_ORIGIN).replace(/\/+$/, "");
-const CLOUDINARY_CLOUD_NAME = (process.env.CLOUDINARY_NAME ?? process.env.CLOUDINARY_CLOUD_NAME ?? "").trim();
-const CLOUDINARY_API_KEY = (process.env.CLOUDINARY_API_KEY ?? "").trim();
-const CLOUDINARY_API_SECRET = (process.env.CLOUDINARY_API_SECRET ?? "").trim();
-const CLOUDINARY_UPLOAD_FOLDER = process.env.CLOUDINARY_UPLOAD_FOLDER ?? "trimly/avatars";
+const WEB_APP_URL = (process.env.WEB_URL ?? process.env.TRIMLY_WEB_URL ?? CORS_ORIGIN).replace(
+  /\/+$/,
+  '',
+);
+const CLOUDINARY_CLOUD_NAME = (
+  process.env.CLOUDINARY_NAME ??
+  process.env.CLOUDINARY_CLOUD_NAME ??
+  ''
+).trim();
+const CLOUDINARY_API_KEY = (process.env.CLOUDINARY_API_KEY ?? '').trim();
+const CLOUDINARY_API_SECRET = (process.env.CLOUDINARY_API_SECRET ?? '').trim();
+const CLOUDINARY_UPLOAD_FOLDER = process.env.CLOUDINARY_UPLOAD_FOLDER ?? 'trimly/avatars';
 const DISPLAY_NAME_MAX = 120;
 
 const SHORTCODE_RE = /^[A-Za-z0-9_-]{1,32}$/;
+const RESERVED_ALIASES = new Set([
+  'api',
+  'health',
+  'healthz',
+  'ready',
+  'readyz',
+  'app',
+  'health-ui',
+  'links',
+  'auth',
+  'admin',
+  'stats',
+  'dashboard',
+  'analytics',
+  'media',
+  'public',
+  'favicon',
+  'robots',
+]);
+const MAX_JSON_BODY_BYTES = 1_048_576; // 1 MiB
 
-const localSnowflake = createSnowflakeGenerator({ machineId: API_SNOWFLAKE_MACHINE_ID });
+const shortCodec = createCodec(SHORTCODE_SECRET);
+const shortCodeAllocator = createRangeAllocator(async (size) => {
+  const r = await leaseIdBlock('short_code', size);
+  if (r.end > KEYSPACE) throw new Error('short code keyspace exhausted (62^7); move to 8 chars');
+  return r;
+}, SHORTCODE_BLOCK_SIZE);
 
-function generateLocalShortCode(): string {
-  const id = localSnowflake.nextId();
-  return encodeBase62(id);
+async function getNewShortCode(): Promise<string> {
+  return shortCodec.encode(await shortCodeAllocator.nextCounter());
 }
 
 function getClientIp(req: http.IncomingMessage): string {
-  const xf = req.headers["x-forwarded-for"];
-  if (typeof xf === "string" && xf.length) {
-    return xf.split(",")[0]?.trim() || "unknown";
-  }
-  return req.socket.remoteAddress ?? "unknown";
+  // nginx sets X-Real-IP to the real peer; the first X-Forwarded-For hop is client-controlled.
+  const real = req.headers['x-real-ip'];
+  if (typeof real === 'string' && real.length) return real.trim();
+  return req.socket.remoteAddress ?? 'unknown';
 }
 
 function getCorsHeaders(req: http.IncomingMessage): Record<string, string> {
   const origin = req.headers.origin;
-  const allowedOrigin = origin === CORS_ORIGIN ? CORS_ORIGIN : CORS_ORIGIN;
+  const normalized = typeof origin === 'string' ? origin.replace(/\/+$/, '').toLowerCase() : '';
+  const matched = CORS_ORIGINS.find((x) => x.replace(/\/+$/, '').toLowerCase() === normalized);
+  const allowedOrigin =
+    typeof origin === 'string' && matched ? origin : (CORS_ORIGINS[0] ?? CORS_ORIGIN);
   return {
-    "access-control-allow-origin": allowedOrigin,
-    "access-control-allow-methods": "GET,POST,PATCH,DELETE,OPTIONS",
-    "access-control-allow-headers": "content-type,authorization",
-    "access-control-allow-credentials": "true",
-    vary: "Origin",
+    'access-control-allow-origin': allowedOrigin,
+    'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
+    'access-control-allow-headers': 'content-type,authorization',
+    'access-control-allow-credentials': 'true',
+    vary: 'Origin',
   };
 }
 
-function sendJson(req: http.IncomingMessage, res: http.ServerResponse, statusCode: number, obj: unknown) {
+function sendJson(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  statusCode: number,
+  obj: unknown,
+) {
   const body = JSON.stringify(obj);
   res.writeHead(statusCode, {
     ...getCorsHeaders(req),
-    "content-type": "application/json; charset=utf-8",
-    "content-length": Buffer.byteLength(body),
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(body),
   });
   res.end(body);
 }
 
-function sendText(req: http.IncomingMessage, res: http.ServerResponse, statusCode: number, text: string) {
+function sendText(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  statusCode: number,
+  text: string,
+) {
   res.writeHead(statusCode, {
     ...getCorsHeaders(req),
-    "content-type": "text/plain; charset=utf-8",
+    'content-type': 'text/plain; charset=utf-8',
   });
   res.end(text);
 }
 
-function sendHtml(req: http.IncomingMessage, res: http.ServerResponse, statusCode: number, html: string) {
+function sendHtml(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  statusCode: number,
+  html: string,
+) {
   res.writeHead(statusCode, {
     ...getCorsHeaders(req),
-    "content-type": "text/html; charset=utf-8",
+    'content-type': 'text/html; charset=utf-8',
   });
   res.end(html);
 }
 
 function getBearerToken(req: http.IncomingMessage): string | null {
   const auth = req.headers.authorization;
-  if (typeof auth === "string" && auth.startsWith("Bearer ")) {
-    const token = auth.slice("Bearer ".length).trim();
+  if (typeof auth === 'string' && auth.startsWith('Bearer ')) {
+    const token = auth.slice('Bearer '.length).trim();
     if (token) return token;
   }
   return null;
@@ -130,7 +193,7 @@ type AuthUser = { userId: string; email: string };
 
 function issueAccessToken(user: AuthUser) {
   const options: SignOptions = {
-    expiresIn: JWT_ACCESS_EXPIRES_IN as SignOptions["expiresIn"],
+    expiresIn: JWT_ACCESS_EXPIRES_IN as SignOptions['expiresIn'],
   };
   return jwt.sign(
     {
@@ -138,20 +201,24 @@ function issueAccessToken(user: AuthUser) {
       email: user.email,
     },
     JWT_SECRET,
-    options
+    options,
   );
 }
 
 function hashRefreshToken(raw: string): string {
-  return createHash("sha256").update(REFRESH_TOKEN_PEPPER + raw).digest("hex");
+  return createHash('sha256')
+    .update(REFRESH_TOKEN_PEPPER + raw)
+    .digest('hex');
 }
 
 function hashPasswordResetToken(raw: string): string {
-  return createHash("sha256").update(PASSWORD_RESET_PEPPER + raw).digest("hex");
+  return createHash('sha256')
+    .update(PASSWORD_RESET_PEPPER + raw)
+    .digest('hex');
 }
 
 function generateRefreshTokenRaw(): string {
-  return randomBytes(48).toString("base64url");
+  return randomBytes(48).toString('base64url');
 }
 
 async function issueRefreshToken(userId: string): Promise<string> {
@@ -162,7 +229,9 @@ async function issueRefreshToken(userId: string): Promise<string> {
   return raw;
 }
 
-async function issueTokenPair(user: AuthUser): Promise<{ accessToken: string; refreshToken: string }> {
+async function issueTokenPair(
+  user: AuthUser,
+): Promise<{ accessToken: string; refreshToken: string }> {
   const accessToken = issueAccessToken(user);
   const refreshToken = await issueRefreshToken(user.userId);
   return { accessToken, refreshToken };
@@ -171,39 +240,67 @@ async function issueTokenPair(user: AuthUser): Promise<{ accessToken: string; re
 function isHttpsUrl(s: string): boolean {
   try {
     const u = new URL(s);
-    return u.protocol === "https:";
+    return u.protocol === 'https:';
   } catch {
     return false;
   }
 }
 
-function requireAuth(req: http.IncomingMessage): { ok: true; user: AuthUser } | { ok: false; statusCode: number; message: string } {
+function requireAuth(
+  req: http.IncomingMessage,
+): { ok: true; user: AuthUser } | { ok: false; statusCode: number; message: string } {
   const token = getBearerToken(req);
-  if (!token) return { ok: false, statusCode: 401, message: "missing bearer token" };
+  if (!token) return { ok: false, statusCode: 401, message: 'missing bearer token' };
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
-    if (typeof decoded === "string") {
-      return { ok: false, statusCode: 401, message: "invalid token payload" };
+    if (typeof decoded === 'string') {
+      return { ok: false, statusCode: 401, message: 'invalid token payload' };
     }
     const payload = decoded as JwtPayload & { email?: string };
-    const userId = String(payload.sub ?? "");
-    const email = String(payload.email ?? "");
+    const userId = String(payload.sub ?? '');
+    const email = String(payload.email ?? '');
     if (!userId || !email) {
-      return { ok: false, statusCode: 401, message: "invalid token payload" };
+      return { ok: false, statusCode: 401, message: 'invalid token payload' };
     }
     return { ok: true, user: { userId, email } };
   } catch {
-    return { ok: false, statusCode: 401, message: "invalid or expired token" };
+    return { ok: false, statusCode: 401, message: 'invalid or expired token' };
   }
+}
+
+function isAdminEmail(email: string): boolean {
+  const e = email.trim().toLowerCase();
+  return ADMIN_EMAILS.length > 0 && ADMIN_EMAILS.includes(e);
+}
+
+async function requireAdmin(
+  req: http.IncomingMessage,
+): Promise<{ ok: true; user: AuthUser } | { ok: false; statusCode: number; message: string }> {
+  const auth = requireAuth(req);
+  if (!auth.ok) return auth;
+  const user = await findUserByEmail(auth.user.email);
+  const allowedByDb = Boolean(user?.isAdmin);
+  const allowedByEnv = isAdminEmail(auth.user.email);
+  if (!allowedByDb && !allowedByEnv) {
+    return { ok: false, statusCode: 403, message: 'admin access required' };
+  }
+  return auth;
 }
 
 function readJson(req: http.IncomingMessage): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    let raw = "";
-    req.on("data", (chunk) => {
+    let raw = '';
+    let size = 0;
+    req.on('data', (chunk: Buffer | string) => {
+      size += typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length;
+      if (size > MAX_JSON_BODY_BYTES) {
+        req.destroy();
+        reject(new Error('payload_too_large'));
+        return;
+      }
       raw += chunk;
     });
-    req.on("end", () => {
+    req.on('end', () => {
       try {
         if (!raw.trim().length) return resolve({});
         resolve(JSON.parse(raw));
@@ -211,48 +308,30 @@ function readJson(req: http.IncomingMessage): Promise<unknown> {
         reject(e);
       }
     });
-    req.on("error", reject);
+    req.on('error', reject);
   });
 }
 
 async function parseLongUrl(longUrl: string) {
   const u = new URL(longUrl);
-  if (!["http:", "https:"].includes(u.protocol)) {
-    throw new Error("invalid_scheme");
+  if (!['http:', 'https:'].includes(u.protocol)) {
+    throw new Error('invalid_scheme');
   }
-  if (u.hostname.length === 0) throw new Error("invalid_host");
+  if (u.hostname.length === 0) throw new Error('invalid_host');
   return u.toString();
 }
 
-async function getNewShortCode(): Promise<string> {
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), Math.max(200, ID_SERVICE_TIMEOUT_MS));
-    const resp = await fetch(ID_SERVICE_URL, { signal: ctrl.signal });
-    clearTimeout(t);
-    if (!resp.ok) throw new Error(`id_service_error_${resp.status}`);
-    const data = (await resp.json()) as { shortCode: string };
-    if (!data.shortCode) throw new Error("missing shortCode");
-    return data.shortCode;
-  } catch (err) {
-    logger.warn("id-service unavailable; using local Snowflake/Base62 fallback", {
-      err: err instanceof Error ? err.message : String(err),
-    });
-    return generateLocalShortCode();
-  }
-}
-
-type HealthStatus = "pass" | "fail";
+type HealthStatus = 'pass' | 'fail';
 
 async function checkDependency(name: string, fn: () => Promise<void>) {
   const start = Date.now();
   try {
     await fn();
-    return { name, status: "pass" as HealthStatus, latencyMs: Date.now() - start };
+    return { name, status: 'pass' as HealthStatus, latencyMs: Date.now() - start };
   } catch (err) {
     return {
       name,
-      status: "fail" as HealthStatus,
+      status: 'fail' as HealthStatus,
       latencyMs: Date.now() - start,
       error: err instanceof Error ? err.message : String(err),
     };
@@ -268,20 +347,19 @@ async function checkHttpReady(name: string, endpoint: string) {
 
 async function getFullHealthReport() {
   const checks = await Promise.all([
-    checkDependency("postgres", async () => {
+    checkDependency('postgres', async () => {
       await pingDb();
     }),
-    checkDependency("redis", async () => {
+    checkDependency('redis', async () => {
       await pingRedis();
     }),
-    checkHttpReady("id-service", ID_READY_URL),
-    checkHttpReady("redirect-service", REDIRECT_READY_URL),
-    checkHttpReady("analytics-service", ANALYTICS_READY_URL),
+    checkHttpReady('redirect-service', REDIRECT_READY_URL),
+    checkHttpReady('analytics-service', ANALYTICS_READY_URL),
   ]);
 
-  const overall = checks.every((c) => c.status === "pass") ? "pass" : "fail";
+  const overall = checks.every((c) => c.status === 'pass') ? 'pass' : 'fail';
   return {
-    service: "api-service",
+    service: 'api-service',
     overall,
     checkedAt: new Date().toISOString(),
     checks,
@@ -490,26 +568,33 @@ function appPageHtml() {
 }
 
 await initDb();
+if (ADMIN_BOOTSTRAP_EMAIL) {
+  await setUserAdminByEmail(ADMIN_BOOTSTRAP_EMAIL, true).catch((err) => {
+    logger.warn('admin bootstrap failed', {
+      err: err instanceof Error ? err.message : String(err),
+    });
+  });
+}
 
 const server = http.createServer(async (req, res) => {
   try {
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
 
-    if (req.method === "OPTIONS") {
+    if (req.method === 'OPTIONS') {
       res.writeHead(204, getCorsHeaders(req));
       res.end();
       return;
     }
 
-    if (req.method === "GET" && url.pathname === "/healthz") {
-      return sendText(req, res, 200, "ok");
+    if (req.method === 'GET' && url.pathname === '/healthz') {
+      return sendText(req, res, 200, 'ok');
     }
 
-    if (req.method === "GET" && url.pathname === "/health") {
-      return sendJson(req, res, 200, { status: "ok", service: "api-service" });
+    if (req.method === 'GET' && url.pathname === '/health') {
+      return sendJson(req, res, 200, { status: 'ok', service: 'api-service' });
     }
 
-    if (req.method === "GET" && url.pathname === "/ready") {
+    if (req.method === 'GET' && url.pathname === '/ready') {
       const checks: Record<string, boolean> = { postgres: false, redis: false };
       const errors: Record<string, string> = {};
       try {
@@ -535,24 +620,27 @@ const server = http.createServer(async (req, res) => {
       }
       const ok = Boolean(checks.postgres && checks.redis && kafkaOk);
       return sendJson(req, res, ok ? 200 : 503, {
-        status: ok ? "ok" : "fail",
-        service: "api-service",
+        status: ok ? 'ok' : 'fail',
+        service: 'api-service',
         checks,
         ...(Object.keys(errors).length ? { errors } : {}),
       });
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/public/cloudinary-upload-signature") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/public/cloudinary-upload-signature') {
       const ip = getClientIp(req);
       const rl = await rateLimitAllow(`rate:public_upload:${ip}`, 20, RATE_LIMIT_WINDOW_SEC);
       if (!rl.allowed) {
         return sendJson(req, res, 429, {
-          error: { code: "RATE_LIMIT", message: "Too many upload signature requests. Try again later." },
+          error: {
+            code: 'RATE_LIMIT',
+            message: 'Too many upload signature requests. Try again later.',
+          },
         });
       }
       if (!CLOUDINARY_CLOUD_NAME || !CLOUDINARY_API_KEY || !CLOUDINARY_API_SECRET) {
         return sendJson(req, res, 503, {
-          error: { code: "NOT_CONFIGURED", message: "Cloudinary is not configured on the server" },
+          error: { code: 'NOT_CONFIGURED', message: 'Cloudinary is not configured on the server' },
         });
       }
       cloudinary.config({
@@ -572,12 +660,16 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/auth/signup") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/auth/signup') {
       const ip = getClientIp(req);
-      const rl = await rateLimitAllow(`rate:auth:${ip}`, RATE_LIMIT_AUTH_PER_MIN, RATE_LIMIT_WINDOW_SEC);
+      const rl = await rateLimitAllow(
+        `rate:auth:${ip}`,
+        RATE_LIMIT_AUTH_PER_MIN,
+        RATE_LIMIT_WINDOW_SEC,
+      );
       if (!rl.allowed) {
         return sendJson(req, res, 429, {
-          error: { code: "RATE_LIMIT", message: "Too many signup attempts. Try again later." },
+          error: { code: 'RATE_LIMIT', message: 'Too many signup attempts. Try again later.' },
         });
       }
       const body = (await readJson(req)) as {
@@ -586,38 +678,49 @@ const server = http.createServer(async (req, res) => {
         displayName?: string;
         avatarUrl?: string | null;
       };
-      const email = body.email?.trim().toLowerCase() ?? "";
-      const password = body.password ?? "";
-      const displayName = (body.displayName ?? "").trim();
-      if (!email || !email.includes("@")) {
-        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid email" } });
+      const email = body.email?.trim().toLowerCase() ?? '';
+      const password = body.password ?? '';
+      const displayName = (body.displayName ?? '').trim();
+      if (!email || !email.includes('@')) {
+        return sendJson(req, res, 400, {
+          error: { code: 'VALIDATION_ERROR', message: 'invalid email' },
+        });
       }
       if (password.length < 8) {
-        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "password too short" } });
+        return sendJson(req, res, 400, {
+          error: { code: 'VALIDATION_ERROR', message: 'password too short' },
+        });
       }
       if (!displayName || displayName.length > DISPLAY_NAME_MAX) {
         return sendJson(req, res, 400, {
-          error: { code: "VALIDATION_ERROR", message: "displayName is required (max 120 characters)" },
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'displayName is required (max 120 characters)',
+          },
         });
       }
       let avatarUrl: string | null = null;
-      if (body.avatarUrl != null && String(body.avatarUrl).trim() !== "") {
+      if (body.avatarUrl != null && String(body.avatarUrl).trim() !== '') {
         const au = String(body.avatarUrl).trim();
         if (!isHttpsUrl(au)) {
-          return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "avatarUrl must be an https URL" } });
+          return sendJson(req, res, 400, {
+            error: { code: 'VALIDATION_ERROR', message: 'avatarUrl must be an https URL' },
+          });
         }
         avatarUrl = au;
       }
       const existing = await findUserByEmail(email);
       if (existing) {
-        return sendJson(req, res, 409, { error: { code: "CONFLICT", message: "email already registered" } });
+        return sendJson(req, res, 409, {
+          error: { code: 'CONFLICT', message: 'email already registered' },
+        });
       }
       const passwordHash = await bcrypt.hash(password, 10);
       const user = await createUser({ email, passwordHash, displayName, avatarUrl });
       const tokens = await issueTokenPair({ userId: user.id, email: user.email });
       const profile = await findUserById(user.id);
       await publishNotification({
-        type: "welcome",
+        type: 'welcome',
         userId: user.id,
         email: user.email,
         displayName: user.displayName,
@@ -629,24 +732,32 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/auth/login") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/auth/login') {
       const ip = getClientIp(req);
-      const rl = await rateLimitAllow(`rate:auth:${ip}`, RATE_LIMIT_AUTH_PER_MIN, RATE_LIMIT_WINDOW_SEC);
+      const rl = await rateLimitAllow(
+        `rate:auth:${ip}`,
+        RATE_LIMIT_AUTH_PER_MIN,
+        RATE_LIMIT_WINDOW_SEC,
+      );
       if (!rl.allowed) {
         return sendJson(req, res, 429, {
-          error: { code: "RATE_LIMIT", message: "Too many login attempts. Try again later." },
+          error: { code: 'RATE_LIMIT', message: 'Too many login attempts. Try again later.' },
         });
       }
       const body = (await readJson(req)) as { email?: string; password?: string };
-      const email = body.email?.trim().toLowerCase() ?? "";
-      const password = body.password ?? "";
+      const email = body.email?.trim().toLowerCase() ?? '';
+      const password = body.password ?? '';
       const user = await findUserByEmail(email);
       if (!user) {
-        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "invalid credentials" } });
+        return sendJson(req, res, 401, {
+          error: { code: 'AUTH_ERROR', message: 'invalid credentials' },
+        });
       }
       const ok = await bcrypt.compare(password, user.passwordHash);
       if (!ok) {
-        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "invalid credentials" } });
+        return sendJson(req, res, 401, {
+          error: { code: 'AUTH_ERROR', message: 'invalid credentials' },
+        });
       }
       const tokens = await issueTokenPair({ userId: user.id, email: user.email });
       const profile = await findUserById(user.id);
@@ -657,20 +768,26 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/auth/refresh") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/auth/refresh') {
       const body = (await readJson(req)) as { refreshToken?: string };
-      const raw = typeof body.refreshToken === "string" ? body.refreshToken.trim() : "";
+      const raw = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
       if (!raw) {
-        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "refreshToken required" } });
+        return sendJson(req, res, 400, {
+          error: { code: 'VALIDATION_ERROR', message: 'refreshToken required' },
+        });
       }
       const h = hashRefreshToken(raw);
       const row = await findValidRefreshToken(h);
       if (!row) {
-        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "invalid refresh token" } });
+        return sendJson(req, res, 401, {
+          error: { code: 'AUTH_ERROR', message: 'invalid refresh token' },
+        });
       }
       const profile = await findUserById(row.userId);
       if (!profile) {
-        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "user not found" } });
+        return sendJson(req, res, 401, {
+          error: { code: 'AUTH_ERROR', message: 'user not found' },
+        });
       }
       const accessToken = issueAccessToken({ userId: profile.id, email: profile.email });
       const newRefresh = await issueRefreshToken(profile.id);
@@ -682,29 +799,31 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/auth/forgot-password") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/auth/forgot-password') {
       const ip = getClientIp(req);
       const rl = await rateLimitAllow(`rate:forgot:${ip}`, 10, RATE_LIMIT_WINDOW_SEC);
       if (!rl.allowed) {
-        return sendJson(req, res, 429, { error: { code: "RATE_LIMIT", message: "Too many attempts. Try again later." } });
+        return sendJson(req, res, 429, {
+          error: { code: 'RATE_LIMIT', message: 'Too many attempts. Try again later.' },
+        });
       }
       const body = (await readJson(req)) as { email?: string };
-      const email = body.email?.trim().toLowerCase() ?? "";
-      if (!email.includes("@")) {
+      const email = body.email?.trim().toLowerCase() ?? '';
+      if (!email.includes('@')) {
         return sendJson(req, res, 200, {
           ok: true,
-          message: "If an account exists for this email, we sent reset instructions.",
+          message: 'If an account exists for this email, we sent reset instructions.',
         });
       }
       const user = await findUserByEmail(email);
       if (user) {
-        const raw = randomBytes(32).toString("base64url");
+        const raw = randomBytes(32).toString('base64url');
         const tokenHash = hashPasswordResetToken(raw);
         const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MIN * 60_000);
         await upsertPasswordResetToken({ userId: user.id, tokenHash, expiresAt });
         const resetUrl = `${WEB_APP_URL}/reset-password?token=${encodeURIComponent(raw)}`;
         await publishNotification({
-          type: "password_reset",
+          type: 'password_reset',
           userId: user.id,
           email: user.email,
           displayName: user.displayName,
@@ -713,24 +832,27 @@ const server = http.createServer(async (req, res) => {
       }
       return sendJson(req, res, 200, {
         ok: true,
-        message: "If an account exists for this email, we sent reset instructions.",
+        message: 'If an account exists for this email, we sent reset instructions.',
       });
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/auth/reset-password") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/auth/reset-password') {
       const body = (await readJson(req)) as { token?: string; password?: string };
-      const rawToken = typeof body.token === "string" ? body.token.trim() : "";
-      const password = body.password ?? "";
+      const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
+      const password = body.password ?? '';
       if (!rawToken || password.length < 8) {
         return sendJson(req, res, 400, {
-          error: { code: "VALIDATION_ERROR", message: "valid token and password (8+ chars) required" },
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'valid token and password (8+ chars) required',
+          },
         });
       }
       const h = hashPasswordResetToken(rawToken);
       const userId = await takePasswordResetToken(h);
       if (!userId) {
         return sendJson(req, res, 400, {
-          error: { code: "INVALID_TOKEN", message: "invalid or expired reset link" },
+          error: { code: 'INVALID_TOKEN', message: 'invalid or expired reset link' },
         });
       }
       const passwordHash = await bcrypt.hash(password, 10);
@@ -739,37 +861,47 @@ const server = http.createServer(async (req, res) => {
       const profile = await findUserById(userId);
       if (profile) {
         await publishNotification({
-          type: "password_changed",
+          type: 'password_changed',
           userId,
           email: profile.email,
           displayName: profile.displayName,
-          metadata: { reason: "reset" },
+          metadata: { reason: 'reset' },
         });
       }
       return sendJson(req, res, 200, {
         ok: true,
-        message: "Password updated. Sign in with your new password.",
+        message: 'Password updated. Sign in with your new password.',
       });
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/auth/change-password") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/auth/change-password') {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
       const body = (await readJson(req)) as { currentPassword?: string; newPassword?: string };
-      const currentPassword = body.currentPassword ?? "";
-      const newPassword = body.newPassword ?? "";
+      const currentPassword = body.currentPassword ?? '';
+      const newPassword = body.newPassword ?? '';
       if (!currentPassword || newPassword.length < 8) {
         return sendJson(req, res, 400, {
-          error: { code: "VALIDATION_ERROR", message: "current password and new password (8+ chars) required" },
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'current password and new password (8+ chars) required',
+          },
         });
       }
       const user = await findUserByEmail(auth.user.email);
       if (!user) {
-        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "user not found" } });
+        return sendJson(req, res, 401, {
+          error: { code: 'AUTH_ERROR', message: 'user not found' },
+        });
       }
       const pwdOk = await bcrypt.compare(currentPassword, user.passwordHash);
       if (!pwdOk) {
-        return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "current password is incorrect" } });
+        return sendJson(req, res, 401, {
+          error: { code: 'AUTH_ERROR', message: 'current password is incorrect' },
+        });
       }
       const passwordHash = await bcrypt.hash(newPassword, 10);
       await updateUserPasswordHash(user.id, passwordHash);
@@ -777,53 +909,64 @@ const server = http.createServer(async (req, res) => {
       const profile = await findUserById(user.id);
       if (profile) {
         await publishNotification({
-          type: "password_changed",
+          type: 'password_changed',
           userId: user.id,
           email: profile.email,
           displayName: profile.displayName,
-          metadata: { reason: "change" },
+          metadata: { reason: 'change' },
         });
       }
       return sendJson(req, res, 200, { ok: true });
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/auth/logout") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/auth/logout') {
       const body = (await readJson(req)) as { refreshToken?: string; allSessions?: boolean };
       if (body.allSessions === true) {
         const auth = requireAuth(req);
         if (!auth.ok) {
-          return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+          return sendJson(req, res, auth.statusCode, {
+            error: { code: 'AUTH_ERROR', message: auth.message },
+          });
         }
         await revokeAllRefreshTokensForUser(auth.user.userId);
         return sendJson(req, res, 200, { ok: true });
       }
-      const raw = typeof body.refreshToken === "string" ? body.refreshToken.trim() : "";
+      const raw = typeof body.refreshToken === 'string' ? body.refreshToken.trim() : '';
       if (!raw) {
-        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "refreshToken or allSessions required" } });
+        return sendJson(req, res, 400, {
+          error: { code: 'VALIDATION_ERROR', message: 'refreshToken or allSessions required' },
+        });
       }
       await revokeRefreshTokenByHash(hashRefreshToken(raw));
       return sendJson(req, res, 200, { ok: true });
     }
 
-    if (req.method === "PATCH" && url.pathname === "/api/v1/auth/me") {
+    if (req.method === 'PATCH' && url.pathname === '/api/v1/auth/me') {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
       const body = (await readJson(req)) as { displayName?: string; avatarUrl?: string | null };
       const updates: { displayName?: string; avatarUrl?: string | null } = {};
       if (body.displayName !== undefined) {
         const dn = String(body.displayName).trim();
         if (!dn || dn.length > DISPLAY_NAME_MAX) {
-          return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid displayName" } });
+          return sendJson(req, res, 400, {
+            error: { code: 'VALIDATION_ERROR', message: 'invalid displayName' },
+          });
         }
         updates.displayName = dn;
       }
       if (body.avatarUrl !== undefined) {
-        if (body.avatarUrl === null || body.avatarUrl === "") {
+        if (body.avatarUrl === null || body.avatarUrl === '') {
           updates.avatarUrl = null;
         } else if (isHttpsUrl(String(body.avatarUrl))) {
           updates.avatarUrl = String(body.avatarUrl).trim();
         } else {
-          return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "avatarUrl must be https" } });
+          return sendJson(req, res, 400, {
+            error: { code: 'VALIDATION_ERROR', message: 'avatarUrl must be https' },
+          });
         }
       }
       if (Object.keys(updates).length === 0) {
@@ -834,12 +977,15 @@ const server = http.createServer(async (req, res) => {
       return sendJson(req, res, 200, { user: updated });
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/media/cloudinary-signature") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/media/cloudinary-signature') {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
       if (!CLOUDINARY_CLOUD_NAME || !CLOUDINARY_API_KEY || !CLOUDINARY_API_SECRET) {
         return sendJson(req, res, 503, {
-          error: { code: "NOT_CONFIGURED", message: "Cloudinary is not configured on the server" },
+          error: { code: 'NOT_CONFIGURED', message: 'Cloudinary is not configured on the server' },
         });
       }
       cloudinary.config({
@@ -859,20 +1005,68 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === "GET" && url.pathname === "/api/v1/auth/me") {
+    if (req.method === 'GET' && url.pathname === '/api/v1/auth/me') {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
       const user = await findUserById(auth.user.userId);
-      if (!user) return sendJson(req, res, 401, { error: { code: "AUTH_ERROR", message: "user not found" } });
+      if (!user)
+        return sendJson(req, res, 401, {
+          error: { code: 'AUTH_ERROR', message: 'user not found' },
+        });
       return sendJson(req, res, 200, { user });
     }
 
-    if (req.method === "GET" && url.pathname === "/api/v1/links") {
+    if (req.method === 'GET' && url.pathname === '/api/v1/admin/me') {
+      const admin = await requireAdmin(req);
+      if (!admin.ok) {
+        return sendJson(req, res, admin.statusCode, {
+          error: { code: 'AUTH_ERROR', message: admin.message },
+        });
+      }
+      const user = await findUserById(admin.user.userId);
+      if (!user)
+        return sendJson(req, res, 401, {
+          error: { code: 'AUTH_ERROR', message: 'user not found' },
+        });
+      return sendJson(req, res, 200, { user, role: 'admin' });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/v1/admin/overview') {
+      const admin = await requireAdmin(req);
+      if (!admin.ok) {
+        return sendJson(req, res, admin.statusCode, {
+          error: { code: 'AUTH_ERROR', message: admin.message },
+        });
+      }
+      const p = getPool();
+      const [usersRes, linksRes] = await Promise.all([
+        p.query('SELECT COUNT(*)::BIGINT AS total FROM users'),
+        p.query(
+          `SELECT
+             COUNT(*)::BIGINT AS total_links,
+             COUNT(*) FILTER (WHERE status = 'active' AND (expires_at IS NULL OR expires_at > now()))::BIGINT AS active_links
+           FROM url_mappings`,
+        ),
+      ]);
+      return sendJson(req, res, 200, {
+        users: Number(usersRes.rows[0]?.total ?? 0),
+        totalLinks: Number(linksRes.rows[0]?.total_links ?? 0),
+        activeLinks: Number(linksRes.rows[0]?.active_links ?? 0),
+      });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/v1/links') {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
-      const limit = Number(url.searchParams.get("limit") ?? "20");
-      const offset = Number(url.searchParams.get("offset") ?? "0");
-      const search = url.searchParams.get("search") ?? "";
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
+      const limit = Number(url.searchParams.get('limit') ?? '20');
+      const offset = Number(url.searchParams.get('offset') ?? '0');
+      const search = url.searchParams.get('search') ?? '';
       const data = await listLinksForUser({
         userId: auth.user.userId,
         limit: Number.isNaN(limit) ? 20 : limit,
@@ -882,17 +1076,23 @@ const server = http.createServer(async (req, res) => {
       return sendJson(req, res, 200, data);
     }
 
-    if (req.method === "GET" && url.pathname === "/api/v1/dashboard/summary") {
+    if (req.method === 'GET' && url.pathname === '/api/v1/dashboard/summary') {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
       const summary = await getDashboardSummaryForUser(auth.user.userId);
       return sendJson(req, res, 200, summary);
     }
 
-    if (req.method === "GET" && url.pathname === "/api/v1/analytics/timeseries") {
+    if (req.method === 'GET' && url.pathname === '/api/v1/analytics/timeseries') {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
-      const daysParam = Number(url.searchParams.get("days") ?? "30");
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
+      const daysParam = Number(url.searchParams.get('days') ?? '30');
       const daily = await getClicksTimeseriesForUser({
         userId: auth.user.userId,
         days: Number.isNaN(daysParam) ? 30 : daysParam,
@@ -900,43 +1100,46 @@ const server = http.createServer(async (req, res) => {
       return sendJson(req, res, 200, { daily });
     }
 
-    if (req.method === "GET" && url.pathname === "/readyz") {
+    if (req.method === 'GET' && url.pathname === '/readyz') {
       // Fast readiness for Docker (DB + Redis only). Use GET /ready for full dependency JSON.
       try {
         await pingDb();
         await pingRedis();
-        return sendText(req, res, 200, "ready");
+        return sendText(req, res, 200, 'ready');
       } catch {
-        return sendText(req, res, 503, "not ready");
+        return sendText(req, res, 503, 'not ready');
       }
     }
 
-    if (req.method === "GET" && url.pathname === "/api/v1/health") {
+    if (req.method === 'GET' && url.pathname === '/api/v1/health') {
       const report = await getFullHealthReport();
-      const statusCode = report.overall === "pass" ? 200 : 503;
+      const statusCode = report.overall === 'pass' ? 200 : 503;
       return sendJson(req, res, statusCode, report);
     }
 
-    if (req.method === "GET" && url.pathname === "/health-ui") {
+    if (req.method === 'GET' && url.pathname === '/health-ui') {
       return sendHtml(req, res, 200, healthPageHtml());
     }
 
-    if (req.method === "GET" && url.pathname === "/app") {
+    if (req.method === 'GET' && url.pathname === '/app') {
       return sendHtml(req, res, 200, appPageHtml());
     }
 
-    if (req.method === "POST" && url.pathname === "/api/v1/shorten") {
+    if (req.method === 'POST' && url.pathname === '/api/v1/shorten') {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
 
       const shortenRl = await rateLimitAllow(
         `rate:shorten:${auth.user.userId}`,
         RATE_LIMIT_SHORTEN_PER_MIN,
-        RATE_LIMIT_WINDOW_SEC
+        RATE_LIMIT_WINDOW_SEC,
       );
       if (!shortenRl.allowed) {
         return sendJson(req, res, 429, {
-          error: { code: "RATE_LIMIT", message: "Too many links created. Try again later." },
+          error: { code: 'RATE_LIMIT', message: 'Too many links created. Try again later.' },
         });
       }
 
@@ -946,45 +1149,72 @@ const server = http.createServer(async (req, res) => {
         expiresAt?: string;
       };
 
-      if (!body.longUrl) return sendText(req, res, 400, "missing longUrl");
+      if (!body.longUrl) return sendText(req, res, 400, 'missing longUrl');
 
       let longUrl: string;
       try {
         longUrl = await parseLongUrl(body.longUrl);
       } catch {
-        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid longUrl" } });
+        return sendJson(req, res, 400, {
+          error: { code: 'VALIDATION_ERROR', message: 'invalid longUrl' },
+        });
       }
 
       let shortCode: string;
       if (body.customAlias) {
         const alias = body.customAlias.trim();
         if (!SHORTCODE_RE.test(alias)) {
-          return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid customAlias" } });
+          return sendJson(req, res, 400, {
+            error: { code: 'VALIDATION_ERROR', message: 'invalid customAlias' },
+          });
         }
-        shortCode = alias.toLowerCase();
+        const normalizedAlias = alias.toLowerCase();
+        if (RESERVED_ALIASES.has(normalizedAlias)) {
+          return sendJson(req, res, 400, {
+            error: { code: 'VALIDATION_ERROR', message: 'customAlias is reserved' },
+          });
+        }
+        shortCode = normalizedAlias;
       } else {
         shortCode = await getNewShortCode();
       }
 
       const expiresAt = body.expiresAt ? new Date(body.expiresAt) : null;
       if (expiresAt && Number.isNaN(expiresAt.getTime())) {
-        return sendJson(req, res, 400, { error: { code: "VALIDATION_ERROR", message: "invalid expiresAt" } });
+        return sendJson(req, res, 400, {
+          error: { code: 'VALIDATION_ERROR', message: 'invalid expiresAt' },
+        });
+      }
+      if (expiresAt && expiresAt.getTime() <= Date.now()) {
+        return sendJson(req, res, 400, {
+          error: { code: 'VALIDATION_ERROR', message: 'expiresAt must be in the future' },
+        });
       }
 
-      try {
-        await insertUrlMapping({
-          shortCode,
-          longUrl,
-          expiresAt: expiresAt ? expiresAt : null,
-          userId: auth.user.userId,
-        });
-      } catch (e: unknown) {
-        const code =
-          typeof e === "object" && e !== null && "code" in e ? String((e as { code: unknown }).code) : "";
-        if (code === "23505") {
-          return sendJson(req, res, 409, { error: { code: "CONFLICT", message: "customAlias/shortCode already exists" } });
+      // A generated code is unique by construction; the only possible clash is with a
+      // user-chosen alias that happens to look identical, so retry with the next counter.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await insertUrlMapping({
+            shortCode,
+            longUrl,
+            expiresAt: expiresAt ? expiresAt : null,
+            userId: auth.user.userId,
+          });
+          break;
+        } catch (e: unknown) {
+          const code =
+            typeof e === 'object' && e !== null && 'code' in e
+              ? String((e as { code: unknown }).code)
+              : '';
+          if (code !== '23505') throw e;
+          if (body.customAlias || attempt >= 4) {
+            return sendJson(req, res, 409, {
+              error: { code: 'CONFLICT', message: 'customAlias/shortCode already exists' },
+            });
+          }
+          shortCode = await getNewShortCode();
         }
-        throw e;
       }
 
       // Cache warm: TTL aligned to expiresAt if present.
@@ -996,7 +1226,7 @@ const server = http.createServer(async (req, res) => {
         // Cache warm is best-effort; DB remains source of truth.
       });
 
-      const shortUrl = `${BASE_URL.replace(/\/+$/, "")}/${shortCode}`;
+      const shortUrl = `${BASE_URL.replace(/\/+$/, '')}/${shortCode}`;
       return sendJson(req, res, 201, {
         shortUrl,
         shortCode,
@@ -1004,39 +1234,59 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    if (req.method === "GET" && url.pathname.startsWith("/api/v1/stats/")) {
+    if (req.method === 'GET' && url.pathname.startsWith('/api/v1/stats/')) {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
 
-      const shortCode = url.pathname.replace("/api/v1/stats/", "");
-      if (!shortCode) return sendText(req, res, 400, "missing shortCode");
+      const shortCode = url.pathname.replace('/api/v1/stats/', '');
+      if (!shortCode) return sendText(req, res, 400, 'missing shortCode');
       const stats = await getClickStatsForUser(shortCode, auth.user.userId);
-      if (!stats) return sendText(req, res, 404, "not found");
+      if (!stats) return sendText(req, res, 404, 'not found');
       return sendJson(req, res, 200, stats);
     }
 
-    if (req.method === "DELETE" && url.pathname.startsWith("/api/v1/")) {
+    if (req.method === 'DELETE' && url.pathname.startsWith('/api/v1/')) {
       const auth = requireAuth(req);
-      if (!auth.ok) return sendJson(req, res, auth.statusCode, { error: { code: "AUTH_ERROR", message: auth.message } });
+      if (!auth.ok)
+        return sendJson(req, res, auth.statusCode, {
+          error: { code: 'AUTH_ERROR', message: auth.message },
+        });
 
-      const shortCode = url.pathname.replace("/api/v1/", "");
-      if (!shortCode || !SHORTCODE_RE.test(shortCode)) return sendText(req, res, 400, "invalid shortCode");
+      const shortCode = url.pathname.replace('/api/v1/', '');
+      if (!shortCode || !SHORTCODE_RE.test(shortCode))
+        return sendText(req, res, 400, 'invalid shortCode');
       const updated = await disableUrlMappingForUser(shortCode, auth.user.userId);
-      if (!updated) return sendText(req, res, 404, "not found");
+      if (!updated) return sendText(req, res, 404, 'not found');
       await delKey(`url:${shortCode}`).catch(() => {});
       res.writeHead(204, getCorsHeaders(req));
       res.end();
       return;
     }
 
-    return sendText(req, res, 404, "not found");
+    return sendText(req, res, 404, 'not found');
   } catch (err) {
-    logger.error("api-service request error", { err: logger.serializeError(err) });
-    return sendText(req, res, 500, "internal error");
+    if (err instanceof SyntaxError) {
+      return sendJson(req, res, 400, {
+        error: { code: 'VALIDATION_ERROR', message: 'invalid JSON body' },
+      });
+    }
+    if (err instanceof Error && err.message === 'payload_too_large') {
+      return sendJson(req, res, 413, {
+        error: { code: 'PAYLOAD_TOO_LARGE', message: 'body exceeds 1 MiB' },
+      });
+    }
+    logger.error('api-service request error', { err: logger.serializeError(err) });
+    return sendText(req, res, 500, 'internal error');
   }
 });
 
-server.listen(PORT, () => {
-  logger.info("api-service listening", { port: PORT });
-});
+// Must exceed nginx upstream keepalive idle time, or nginx reuses sockets Node just closed (502/reset).
+server.keepAliveTimeout = 65_000;
+server.headersTimeout = 66_000;
 
+server.listen(PORT, () => {
+  logger.info('api-service listening', { port: PORT });
+});

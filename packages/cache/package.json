@@ -7,6 +7,6 @@
     ".": "./index.ts"
   },
   "dependencies": {
-    "redis": "5.11.0"
+    "redis": "6.4.0"
   }
 }

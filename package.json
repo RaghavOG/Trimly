@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "scripts": {
     "dev:web": "pnpm --filter web dev",
+    "dev:admin": "pnpm --filter admin-web dev",
     "dev": "pnpm -r dev",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
@@ -13,19 +14,22 @@
     "prepare": "husky install"
   },
   "devDependencies": {
-    "@commitlint/config-conventional": "^19.2.0",
-    "@types/node": "^20.19.37",
-    "@types/pg": "8.20.0",
-    "@typescript-eslint/eslint-plugin": "^8.1.0",
-    "@typescript-eslint/parser": "^8.1.0",
-    "commitlint": "^19.2.0",
-    "eslint": "^8.57.0",
-    "eslint-config-prettier": "^9.1.0",
-    "eslint-plugin-unused-imports": "^3.0.0",
-    "husky": "^9.0.11",
-    "lint-staged": "^15.2.6",
-    "prettier": "^3.3.3",
-    "tsx": "^4.7.0",
-    "typescript": "^5.6.3"
+    "@commitlint/config-conventional": "^21.3.0",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
+    "@types/pg": "8.23.1",
+    "@typescript-eslint/eslint-plugin": "^8.76.0",
+    "@typescript-eslint/parser": "^8.76.0",
+    "commitlint": "^21.3.0",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "eslint-plugin-unused-imports": "^4.4.1",
+    "globals": "^17.15.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.0",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0"
   }
 }

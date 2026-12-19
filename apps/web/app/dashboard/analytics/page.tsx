@@ -1,33 +1,47 @@
-'use client'
+'use client';
 
 import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-  PieChart, Pie, Cell
-} from 'recharts'
-import {
-  MousePointerClick, Globe, Monitor, Smartphone, Tablet
-} from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { formatNumber, cn } from '@/lib/utils'
-import { getClicksTimeseries, getDashboardSummary, listLinks } from '@/lib/api'
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell,
+} from 'recharts';
+import { MousePointerClick, Globe, Monitor, Smartphone, Tablet } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { formatNumber, cn } from '@/lib/utils';
+import { getClicksTimeseries, getDashboardSummary, listLinks } from '@/lib/api';
 
 const deviceIcon = (d: string) => {
-  if (d === 'Mobile') return <Smartphone className="w-3.5 h-3.5" />
-  if (d === 'Desktop') return <Monitor className="w-3.5 h-3.5" />
-  return <Tablet className="w-3.5 h-3.5" />
-}
+  if (d === 'Mobile') return <Smartphone className="w-3.5 h-3.5" />;
+  if (d === 'Desktop') return <Monitor className="w-3.5 h-3.5" />;
+  return <Tablet className="w-3.5 h-3.5" />;
+};
 
-const CustomTooltip = ({ active, payload, label }: { active?: boolean; payload?: Array<{ value: number }>; label?: string }) => {
+const CustomTooltip = ({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: Array<{ value: number }>;
+  label?: string;
+}) => {
   if (active && payload && payload.length) {
     return (
       <div className="card px-3 py-2 text-xs shadow-xl">
         <p className="text-[hsl(var(--muted-foreground))] mb-1">{label}</p>
         <p className="font-semibold text-brand-400">{formatNumber(payload[0].value)} clicks</p>
       </div>
-    )
+    );
   }
-  return null
-}
+  return null;
+};
 
 export default function AnalyticsPage() {
   const [summary, setSummary] = useState({
@@ -35,45 +49,49 @@ export default function AnalyticsPage() {
     clicksToday: 0,
     activeLinks: 0,
     totalLinks: 0,
-  })
-  const [clicksOverTime, setClicksOverTime] = useState<Array<{ date: string; clicks: number }>>([])
-  const [topLinks, setTopLinks] = useState<Array<{ shortCode: string; clicks: number }>>([])
+  });
+  const [clicksOverTime, setClicksOverTime] = useState<Array<{ date: string; clicks: number }>>([]);
+  const [topLinks, setTopLinks] = useState<Array<{ shortCode: string; clicks: number }>>([]);
 
   useEffect(() => {
-    let mounted = true
-    Promise.all([getDashboardSummary(), getClicksTimeseries(30), listLinks({ limit: 10, offset: 0 })])
+    let mounted = true;
+    Promise.all([
+      getDashboardSummary(),
+      getClicksTimeseries(30),
+      listLinks({ limit: 10, offset: 0 }),
+    ])
       .then(([sum, series, links]) => {
-        if (!mounted) return
+        if (!mounted) return;
         setSummary({
           totalClicks: sum.totalClicks,
           clicksToday: sum.clicksToday,
           activeLinks: sum.activeLinks,
           totalLinks: sum.totalLinks,
-        })
+        });
         setClicksOverTime(
           series.daily.map((d) => ({
             date: new Date(d.day).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
             clicks: d.clicks,
-          }))
-        )
+          })),
+        );
         setTopLinks(
           [...links.items]
             .sort((a, b) => b.clicks - a.clicks)
             .slice(0, 6)
-            .map((x) => ({ shortCode: x.shortCode, clicks: x.clicks }))
-        )
+            .map((x) => ({ shortCode: x.shortCode, clicks: x.clicks })),
+        );
       })
-      .catch(() => {})
+      .catch(() => {});
     return () => {
-      mounted = false
-    }
-  }, [])
+      mounted = false;
+    };
+  }, []);
 
   const mockDeviceBreakdown = [
     { device: 'Desktop', value: 48, color: '#3b82f6' },
     { device: 'Mobile', value: 41, color: '#6366f1' },
     { device: 'Tablet', value: 11, color: '#06b6d4' },
-  ]
+  ];
 
   return (
     <div className="space-y-5 animate-in">
@@ -152,11 +170,15 @@ export default function AnalyticsPage() {
               <div key={r.shortCode} className="space-y-1">
                 <div className="flex items-center justify-between text-xs">
                   <span className="flex items-center gap-2">
-                    <span className="text-[hsl(var(--muted-foreground))] w-4 font-mono">{i + 1}.</span>
+                    <span className="text-[hsl(var(--muted-foreground))] w-4 font-mono">
+                      {i + 1}.
+                    </span>
                     <span className="font-medium text-[hsl(var(--foreground))]">{r.shortCode}</span>
                   </span>
                   <div className="flex items-center gap-2">
-                    <span className="text-[hsl(var(--muted-foreground))]">{formatNumber(r.clicks)}</span>
+                    <span className="text-[hsl(var(--muted-foreground))]">
+                      {formatNumber(r.clicks)}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -179,9 +201,7 @@ export default function AnalyticsPage() {
               <span className="block font-mono text-xs text-brand-400">
                 /api/v1/analytics/timeseries
               </span>
-              <span className="block font-mono text-xs text-brand-400">
-                /api/v1/links
-              </span>
+              <span className="block font-mono text-xs text-brand-400">/api/v1/links</span>
             </p>
           </div>
         </div>
@@ -206,7 +226,7 @@ export default function AnalyticsPage() {
                   ))}
                 </Pie>
                 <Tooltip
-                  formatter={(value: number | string) => [`${String(value)}%`, '']}
+                  formatter={(value) => [`${String(value ?? '')}%`, '']}
                   contentStyle={{
                     background: 'hsl(222 47% 14%)',
                     border: '1px solid hsl(216 34% 22%)',
@@ -228,12 +248,14 @@ export default function AnalyticsPage() {
                     {d.device}
                   </span>
                 </div>
-                <span className="text-xs font-semibold text-[hsl(var(--foreground))]">{d.value}%</span>
+                <span className="text-xs font-semibold text-[hsl(var(--foreground))]">
+                  {d.value}%
+                </span>
               </div>
             ))}
           </div>
         </div>
       </div>
     </div>
-  )
+  );
 }

@@ -20,6 +20,9 @@ function nowMs() {
 
 export function createSnowflakeGenerator(opts: SnowflakeGeneratorOptions) {
   const epochMs = opts.epochMs ?? DEFAULT_EPOCH_MS;
+  if (!Number.isInteger(opts.machineId)) {
+    throw new Error(`machineId must be an integer (0..1023): ${opts.machineId}`);
+  }
   const machineIdBig = BigInt(opts.machineId);
   if (machineIdBig < 0n || machineIdBig > MAX_MACHINE_ID) {
     throw new Error(`machineId out of range (0..1023): ${opts.machineId}`);
@@ -32,15 +35,20 @@ export function createSnowflakeGenerator(opts: SnowflakeGeneratorOptions) {
     nextId(): bigint {
       let ts = BigInt(nowMs());
       if (ts < BigInt(epochMs)) {
-        throw new Error("System clock moved backwards before epoch");
+        throw new Error('System clock moved backwards before epoch');
+      }
+      if (ts < lastTs) {
+        throw new Error(
+          `System clock moved backwards (${lastTs - ts}ms); refusing to generate duplicate Snowflake ID`,
+        );
       }
 
       if (lastTs === ts) {
         sequence = (sequence + 1n) & MAX_SEQUENCE;
         if (sequence === 0n) {
           // Sequence overflow within the same ms: wait until next ms.
-          while (BigInt(nowMs()) === ts) {
-            // spin (fine for smoke test)
+          while (BigInt(nowMs()) <= ts) {
+            // spin until clock advances
           }
           ts = BigInt(nowMs());
         }
@@ -51,8 +59,8 @@ export function createSnowflakeGenerator(opts: SnowflakeGeneratorOptions) {
       lastTs = ts;
 
       const timestampPart = ts - BigInt(epochMs);
-      if (timestampPart >= (1n << TIMESTAMP_BITS)) {
-        throw new Error("Timestamp exceeded Snowflake bit capacity");
+      if (timestampPart >= 1n << TIMESTAMP_BITS) {
+        throw new Error('Timestamp exceeded Snowflake bit capacity');
       }
 
       return (
@@ -63,4 +71,3 @@ export function createSnowflakeGenerator(opts: SnowflakeGeneratorOptions) {
     },
   };
 }
-

@@ -19,7 +19,12 @@ export default function AdminDashboardPage() {
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([adminMe(), adminOverview(), adminHealth()])
+    Promise.all([
+      adminMe(),
+      adminOverview(),
+      // A failing health probe must never log the admin out.
+      adminHealth().catch(() => ({ status: 'fail', checks: {} })),
+    ])
       .then(([me, ov, health]) => {
         if (!mounted) return;
         setEmail(me.user.email);

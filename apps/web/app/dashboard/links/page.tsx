@@ -1,85 +1,92 @@
-'use client'
+'use client';
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react';
 import {
-  Search, ExternalLink, Trash2, BarChart3, ChevronLeft, ChevronRight,
-  QrCode, Link2, ArrowUpDown, Calendar, MousePointerClick
-} from 'lucide-react'
-import { CopyButton } from '@/components/ui/CopyButton'
-import { QRCodeModal } from '@/components/ui/QRCodeModal'
-import { cn, buildShortUrl, formatDate, formatNumber, isExpired, truncate } from '@/lib/utils'
-import { deleteLink, listLinks, type LinkItem } from '@/lib/api'
+  Search,
+  ExternalLink,
+  Trash2,
+  BarChart3,
+  ChevronLeft,
+  ChevronRight,
+  QrCode,
+  Link2,
+  ArrowUpDown,
+  Calendar,
+  MousePointerClick,
+} from 'lucide-react';
+import { CopyButton } from '@/components/ui/CopyButton';
+import { QRCodeModal } from '@/components/ui/QRCodeModal';
+import { cn, buildShortUrl, formatDate, formatNumber, isExpired, truncate } from '@/lib/utils';
+import { deleteLink, listLinks, type LinkItem } from '@/lib/api';
 
-const PAGE_SIZE = 5
+const PAGE_SIZE = 5;
 
 export default function MyLinksPage() {
-  const [links, setLinks] = useState<LinkItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [search, setSearch] = useState('')
-  const [page, setPage] = useState(1)
-  const [sortKey, setSortKey] = useState<'clicks' | 'createdAt'>('createdAt')
-  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
-  const [qrLink, setQrLink] = useState<{ code: string; url: string } | null>(null)
+  const [links, setLinks] = useState<LinkItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [sortKey, setSortKey] = useState<'clicks' | 'createdAt'>('createdAt');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [qrLink, setQrLink] = useState<{ code: string; url: string } | null>(null);
 
   useEffect(() => {
-    let mounted = true
+    let mounted = true;
     async function load() {
       try {
-        setLoading(true)
-        const data = await listLinks({ limit: 100, offset: 0 })
-        if (mounted) setLinks(data.items)
+        setLoading(true);
+        const data = await listLinks({ limit: 100, offset: 0 });
+        if (mounted) setLinks(data.items);
       } catch (err) {
-        if (mounted) setError(err instanceof Error ? err.message : 'Failed to load links')
+        if (mounted) setError(err instanceof Error ? err.message : 'Failed to load links');
       } finally {
-        if (mounted) setLoading(false)
+        if (mounted) setLoading(false);
       }
     }
-    void load()
+    void load();
     return () => {
-      mounted = false
-    }
-  }, [])
+      mounted = false;
+    };
+  }, []);
 
   const filtered = useMemo(() => {
-    const q = search.toLowerCase()
+    const q = search.toLowerCase();
     return links.filter(
-      (l) =>
-        l.shortCode.toLowerCase().includes(q) ||
-        l.longUrl.toLowerCase().includes(q)
-    )
-  }, [search, links])
+      (l) => l.shortCode.toLowerCase().includes(q) || l.longUrl.toLowerCase().includes(q),
+    );
+  }, [search, links]);
 
   const sorted = useMemo(() => {
     return [...filtered].sort((a, b) => {
       if (sortKey === 'clicks') {
-        return sortDir === 'desc' ? b.clicks - a.clicks : a.clicks - b.clicks
+        return sortDir === 'desc' ? b.clicks - a.clicks : a.clicks - b.clicks;
       }
       return sortDir === 'desc'
         ? new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-        : new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-    })
-  }, [filtered, sortKey, sortDir])
+        : new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
+  }, [filtered, sortKey, sortDir]);
 
-  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE))
-  const paginated = sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+  const paginated = sorted.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   function toggleSort(key: 'clicks' | 'createdAt') {
     if (sortKey === key) {
-      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))
+      setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
     } else {
-      setSortKey(key)
-      setSortDir('desc')
+      setSortKey(key);
+      setSortDir('desc');
     }
-    setPage(1)
+    setPage(1);
   }
 
   async function onDelete(shortCode: string) {
     try {
-      await deleteLink(shortCode)
-      setLinks((prev) => prev.filter((x) => x.shortCode !== shortCode))
+      await deleteLink(shortCode);
+      setLinks((prev) => prev.filter((x) => x.shortCode !== shortCode));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete link')
+      setError(err instanceof Error ? err.message : 'Failed to delete link');
     }
   }
 
@@ -90,7 +97,8 @@ export default function MyLinksPage() {
         <div>
           <h1 className="text-2xl font-bold text-[hsl(var(--foreground))]">My Links</h1>
           <p className="text-sm text-[hsl(var(--muted-foreground))] mt-1">
-            {links.length} links · {links.filter((l) => l.status === 'active' && !isExpired(l.expiresAt)).length} active
+            {links.length} links ·{' '}
+            {links.filter((l) => l.status === 'active' && !isExpired(l.expiresAt)).length} active
           </p>
         </div>
         <a href="/dashboard/create" className="btn-primary">
@@ -110,7 +118,10 @@ export default function MyLinksPage() {
         <input
           type="text"
           value={search}
-          onChange={(e) => { setSearch(e.target.value); setPage(1) }}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(1);
+          }}
           placeholder="Search by short code or destination URL..."
           className="input pl-10"
         />
@@ -122,8 +133,12 @@ export default function MyLinksPage() {
           <table className="w-full text-sm">
             <thead className="border-b border-[hsl(var(--border))]">
               <tr>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">Short URL</th>
-                <th className="text-left px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider hidden md:table-cell">Destination</th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">
+                  Short URL
+                </th>
+                <th className="text-left px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider hidden md:table-cell">
+                  Destination
+                </th>
                 <th
                   className="text-right px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider cursor-pointer select-none hover:text-[hsl(var(--foreground))] transition-colors"
                   onClick={() => toggleSort('clicks')}
@@ -144,29 +159,41 @@ export default function MyLinksPage() {
                     <ArrowUpDown className="w-3 h-3 opacity-50" />
                   </span>
                 </th>
-                <th className="text-right px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider hidden lg:table-cell">Expiry</th>
-                <th className="text-right px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">Status</th>
-                <th className="text-right px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">Actions</th>
+                <th className="text-right px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider hidden lg:table-cell">
+                  Expiry
+                </th>
+                <th className="text-right px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">
+                  Status
+                </th>
+                <th className="text-right px-4 py-3 text-xs font-semibold text-[hsl(var(--muted-foreground))] uppercase tracking-wider">
+                  Actions
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[hsl(var(--border)/0.5)]">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-12 text-[hsl(var(--muted-foreground))] text-sm">
+                  <td
+                    colSpan={7}
+                    className="text-center py-12 text-[hsl(var(--muted-foreground))] text-sm"
+                  >
                     Loading links...
                   </td>
                 </tr>
               ) : paginated.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-12 text-[hsl(var(--muted-foreground))] text-sm">
+                  <td
+                    colSpan={7}
+                    className="text-center py-12 text-[hsl(var(--muted-foreground))] text-sm"
+                  >
                     No links found matching "{search}"
                   </td>
                 </tr>
               ) : (
                 paginated.map((link) => {
-                  const expired = isExpired(link.expiresAt)
-                  const active = link.status === 'active' && !expired
-                  const shortUrl = buildShortUrl(link.shortCode)
+                  const expired = isExpired(link.expiresAt);
+                  const active = link.status === 'active' && !expired;
+                  const shortUrl = buildShortUrl(link.shortCode);
                   return (
                     <tr key={link.shortCode} className="table-row-hover">
                       <td className="px-4 py-3.5">
@@ -176,15 +203,22 @@ export default function MyLinksPage() {
                         </div>
                       </td>
                       <td className="px-4 py-3.5 hidden md:table-cell">
-                        <span className="text-xs text-[hsl(var(--muted-foreground))] block max-w-[220px] truncate" title={link.longUrl}>
+                        <span
+                          className="text-xs text-[hsl(var(--muted-foreground))] block max-w-[220px] truncate"
+                          title={link.longUrl}
+                        >
                           {truncate(link.longUrl, 50)}
                         </span>
                       </td>
                       <td className="px-4 py-3.5 text-right">
-                        <span className="text-sm font-semibold text-[hsl(var(--foreground))]">{formatNumber(link.clicks)}</span>
+                        <span className="text-sm font-semibold text-[hsl(var(--foreground))]">
+                          {formatNumber(link.clicks)}
+                        </span>
                       </td>
                       <td className="px-4 py-3.5 text-right hidden sm:table-cell">
-                        <span className="text-xs text-[hsl(var(--muted-foreground))]">{formatDate(link.createdAt)}</span>
+                        <span className="text-xs text-[hsl(var(--muted-foreground))]">
+                          {formatDate(link.createdAt)}
+                        </span>
                       </td>
                       <td className="px-4 py-3.5 text-right hidden lg:table-cell">
                         <span className="text-xs text-[hsl(var(--muted-foreground))]">
@@ -231,7 +265,7 @@ export default function MyLinksPage() {
                         </div>
                       </td>
                     </tr>
-                  )
+                  );
                 })
               )}
             </tbody>
@@ -241,7 +275,8 @@ export default function MyLinksPage() {
         {/* Pagination */}
         <div className="flex items-center justify-between px-4 py-3 border-t border-[hsl(var(--border))]">
           <span className="text-xs text-[hsl(var(--muted-foreground))]">
-            Showing {Math.min((page - 1) * PAGE_SIZE + 1, sorted.length)}–{Math.min(page * PAGE_SIZE, sorted.length)} of {sorted.length}
+            Showing {Math.min((page - 1) * PAGE_SIZE + 1, sorted.length)}–
+            {Math.min(page * PAGE_SIZE, sorted.length)} of {sorted.length}
           </span>
           <div className="flex items-center gap-1">
             <button
@@ -259,7 +294,7 @@ export default function MyLinksPage() {
                   'w-7 h-7 text-xs rounded-md transition-colors',
                   p === page
                     ? 'bg-brand-600 text-white font-semibold'
-                    : 'btn-ghost p-0 justify-center'
+                    : 'btn-ghost p-0 justify-center',
                 )}
               >
                 {p}
@@ -286,5 +321,5 @@ export default function MyLinksPage() {
         />
       )}
     </div>
-  )
+  );
 }

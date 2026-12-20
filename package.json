@@ -3,6 +3,7 @@
   "private": true,
   "version": "0.0.0",
   "scripts": {
+    "screenshots": "node scripts/capture-screenshots.mjs",
     "dev:web": "pnpm --filter web dev",
     "dev:admin": "pnpm --filter admin-web dev",
     "dev": "pnpm -r dev",

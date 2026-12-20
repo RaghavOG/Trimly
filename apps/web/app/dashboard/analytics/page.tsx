@@ -8,20 +8,11 @@ import {
   CartesianGrid,
   Tooltip,
   ResponsiveContainer,
-  PieChart,
-  Pie,
-  Cell,
 } from 'recharts';
-import { MousePointerClick, Globe, Monitor, Smartphone, Tablet } from 'lucide-react';
+import { MousePointerClick } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { formatNumber, cn } from '@/lib/utils';
 import { getClicksTimeseries, getDashboardSummary, listLinks } from '@/lib/api';
-
-const deviceIcon = (d: string) => {
-  if (d === 'Mobile') return <Smartphone className="w-3.5 h-3.5" />;
-  if (d === 'Desktop') return <Monitor className="w-3.5 h-3.5" />;
-  return <Tablet className="w-3.5 h-3.5" />;
-};
 
 const CustomTooltip = ({
   active,
@@ -58,7 +49,7 @@ export default function AnalyticsPage() {
     Promise.all([
       getDashboardSummary(),
       getClicksTimeseries(30),
-      listLinks({ limit: 10, offset: 0 }),
+      listLinks({ limit: 6, offset: 0, sort: 'clicks' }),
     ])
       .then(([sum, series, links]) => {
         if (!mounted) return;
@@ -86,12 +77,6 @@ export default function AnalyticsPage() {
       mounted = false;
     };
   }, []);
-
-  const mockDeviceBreakdown = [
-    { device: 'Desktop', value: 48, color: '#3b82f6' },
-    { device: 'Mobile', value: 41, color: '#6366f1' },
-    { device: 'Tablet', value: 11, color: '#06b6d4' },
-  ];
 
   return (
     <div className="space-y-5 animate-in">
@@ -153,7 +138,8 @@ export default function AnalyticsPage() {
               dataKey="clicks"
               stroke="url(#clickGrad)"
               strokeWidth={2.5}
-              dot={false}
+              dot={clicksOverTime.length <= 3 ? { r: 4, fill: '#3b82f6' } : false}
+              isAnimationActive={false}
               activeDot={{ r: 4, fill: '#3b82f6' }}
             />
           </LineChart>
@@ -163,7 +149,7 @@ export default function AnalyticsPage() {
       {/* Bottom Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {/* Top Links */}
-        <div className="card p-5 lg:col-span-1">
+        <div className="card p-5 lg:col-span-3">
           <h2 className="section-header">Top Links</h2>
           <div className="space-y-3">
             {topLinks.map((r, i) => (
@@ -181,76 +167,6 @@ export default function AnalyticsPage() {
                     </span>
                   </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Service note */}
-        <div className="card p-5 lg:col-span-1">
-          <div className="flex items-center gap-2 mb-4">
-            <Globe className="w-4 h-4 text-brand-400" />
-            <h2 className="section-header mb-0">Live Data Source</h2>
-          </div>
-          <div className="space-y-3">
-            <p className="text-sm text-[hsl(var(--muted-foreground))]">
-              These charts are now connected to the backend APIs:
-              <span className="block mt-2 font-mono text-xs text-brand-400">
-                /api/v1/dashboard/summary
-              </span>
-              <span className="block font-mono text-xs text-brand-400">
-                /api/v1/analytics/timeseries
-              </span>
-              <span className="block font-mono text-xs text-brand-400">/api/v1/links</span>
-            </p>
-          </div>
-        </div>
-
-        {/* Device Breakdown */}
-        <div className="card p-5 lg:col-span-1">
-          <h2 className="section-header">Device Breakdown</h2>
-          <div className="flex items-center justify-center mb-4">
-            <ResponsiveContainer width="100%" height={160}>
-              <PieChart>
-                <Pie
-                  data={mockDeviceBreakdown}
-                  cx="50%"
-                  cy="50%"
-                  innerRadius={45}
-                  outerRadius={70}
-                  paddingAngle={3}
-                  dataKey="value"
-                >
-                  {mockDeviceBreakdown.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={entry.color} strokeWidth={0} />
-                  ))}
-                </Pie>
-                <Tooltip
-                  formatter={(value) => [`${String(value ?? '')}%`, '']}
-                  contentStyle={{
-                    background: 'hsl(222 47% 14%)',
-                    border: '1px solid hsl(216 34% 22%)',
-                    borderRadius: '8px',
-                    fontSize: '12px',
-                    color: 'hsl(213 31% 91%)',
-                  }}
-                />
-              </PieChart>
-            </ResponsiveContainer>
-          </div>
-          <div className="space-y-2">
-            {mockDeviceBreakdown.map((d) => (
-              <div key={d.device} className="flex items-center justify-between text-sm">
-                <div className="flex items-center gap-2">
-                  <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: d.color }} />
-                  <span className="flex items-center gap-1.5 text-xs text-[hsl(var(--foreground))]">
-                    {deviceIcon(d.device)}
-                    {d.device}
-                  </span>
-                </div>
-                <span className="text-xs font-semibold text-[hsl(var(--foreground))]">
-                  {d.value}%
-                </span>
               </div>
             ))}
           </div>

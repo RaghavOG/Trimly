@@ -60,6 +60,15 @@ const REDIRECT_READY_URL = process.env.REDIRECT_READY_URL ?? 'http://redirect-se
 const ANALYTICS_READY_URL =
   process.env.ANALYTICS_READY_URL ?? 'http://analytics-service:3004/readyz';
 const JWT_SECRET = process.env.JWT_SECRET ?? 'dev-insecure-jwt-secret';
+if (
+  process.env.NODE_ENV === 'production' &&
+  (!process.env.JWT_SECRET ||
+    /^dev-|change-me/.test(process.env.JWT_SECRET) ||
+    !process.env.SHORTCODE_SECRET ||
+    process.env.SHORTCODE_SECRET === '123456789')
+) {
+  throw new Error('Refusing to start in production with default JWT_SECRET / SHORTCODE_SECRET');
+}
 /** Short-lived access token (prefer JWT_ACCESS_EXPIRES_IN; JWT_EXPIRES_IN kept for backward compatibility). */
 const JWT_ACCESS_EXPIRES_IN =
   process.env.JWT_ACCESS_EXPIRES_IN ?? process.env.JWT_EXPIRES_IN ?? '15m';
@@ -1288,6 +1297,7 @@ const server = http.createServer(async (req, res) => {
         limit: Number.isNaN(limit) ? 20 : limit,
         offset: Number.isNaN(offset) ? 0 : offset,
         search,
+        sort: url.searchParams.get('sort') === 'clicks' ? 'clicks' : 'recent',
       });
       return sendJson(req, res, 200, data);
     }

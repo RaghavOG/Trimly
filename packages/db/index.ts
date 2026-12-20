@@ -652,6 +652,7 @@ export async function listLinksForUser(params: {
   limit?: number;
   offset?: number;
   search?: string;
+  sort?: 'recent' | 'clicks';
 }): Promise<{ items: UserLinkRow[]; total: number }> {
   const p = getPool();
   const limit = Math.max(1, Math.min(100, params.limit ?? 20));
@@ -686,7 +687,7 @@ export async function listLinksForUser(params: {
     LEFT JOIN analytics_daily_aggregate a ON a.short_code = u.short_code
     ${whereClause}
     GROUP BY u.short_code, u.long_url, u.status, u.expires_at, u.created_at
-    ORDER BY u.created_at DESC
+    ORDER BY ${params.sort === 'clicks' ? 'clicks DESC, u.created_at DESC' : 'u.created_at DESC'}
     LIMIT $${args.length + 1}
     OFFSET $${args.length + 2}
     `,

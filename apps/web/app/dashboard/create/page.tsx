@@ -1,69 +1,75 @@
-'use client'
+'use client';
 
-import { useState } from 'react'
+import { useState } from 'react';
 import {
-  Link2, Calendar, Tag, ArrowRight, CheckCircle2,
-  ExternalLink, QrCode, Sparkles
-} from 'lucide-react'
-import { QRCodeModal } from '@/components/ui/QRCodeModal'
-import { CopyButton } from '@/components/ui/CopyButton'
-import { buildShortUrl } from '@/lib/utils'
-import { createShortLink } from '@/lib/api'
+  Link2,
+  Calendar,
+  Tag,
+  ArrowRight,
+  CheckCircle2,
+  ExternalLink,
+  QrCode,
+  Sparkles,
+} from 'lucide-react';
+import { QRCodeModal } from '@/components/ui/QRCodeModal';
+import { CopyButton } from '@/components/ui/CopyButton';
+import { buildShortUrl } from '@/lib/utils';
+import { createShortLink } from '@/lib/api';
 
 interface CreatedLink {
-  shortCode: string
-  longUrl: string
+  shortCode: string;
+  longUrl: string;
 }
 
 export default function CreateLinkPage() {
-  const [longUrl, setLongUrl] = useState('')
-  const [alias, setAlias] = useState('')
-  const [expiresAt, setExpiresAt] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [created, setCreated] = useState<CreatedLink | null>(null)
-  const [showQR, setShowQR] = useState(false)
-  const [error, setError] = useState('')
+  const [longUrl, setLongUrl] = useState('');
+  const [alias, setAlias] = useState('');
+  const [expiresAt, setExpiresAt] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [created, setCreated] = useState<CreatedLink | null>(null);
+  const [showQR, setShowQR] = useState(false);
+  const [error, setError] = useState('');
 
   async function handleCreate(e: React.FormEvent) {
-    e.preventDefault()
-    setError('')
+    e.preventDefault();
+    setError('');
 
     if (!longUrl) {
-      setError('Please enter a URL to shorten.')
-      return
+      setError('Please enter a URL to shorten.');
+      return;
     }
 
     // Basic URL validation
     try {
-      new URL(longUrl)
+      new URL(longUrl);
     } catch {
-      setError('Please enter a valid URL (e.g. https://example.com)')
-      return
+      setError('Please enter a valid URL (e.g. https://example.com)');
+      return;
     }
 
-    setLoading(true)
+    setLoading(true);
     try {
       const data = await createShortLink({
         longUrl,
         customAlias: alias || undefined,
         expiresAt: expiresAt ? new Date(expiresAt).toISOString() : undefined,
-      })
-      setCreated({ shortCode: data.shortCode, longUrl })
+      });
+      setCreated({ shortCode: data.shortCode, longUrl });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create short URL')
+      setError(err instanceof Error ? err.message : 'Failed to create short URL');
     } finally {
-      setLoading(false)
+      setLoading(false);
     }
   }
 
   function handleReset() {
-    setCreated(null)
-    setLongUrl('')
-    setAlias('')
-    setExpiresAt('')
+    setCreated(null);
+    setLongUrl('');
+    setAlias('');
+    setExpiresAt('');
   }
 
-  const shortUrl = created ? buildShortUrl(created.shortCode) : ''
+  const shortUrl = created ? buildShortUrl(created.shortCode) : '';
 
   return (
     <div className="max-w-2xl mx-auto space-y-6 animate-in">
@@ -100,7 +106,8 @@ export default function CreateLinkPage() {
           {/* Custom Alias */}
           <div>
             <label htmlFor="alias" className="label">
-              Custom Alias <span className="text-[hsl(var(--muted-foreground))] font-normal">(optional)</span>
+              Custom Alias{' '}
+              <span className="text-[hsl(var(--muted-foreground))] font-normal">(optional)</span>
             </label>
             <div className="flex items-center gap-0">
               <span className="flex items-center px-3 h-[38px] bg-[hsl(var(--muted))] border border-r-0 border-[hsl(var(--border))] rounded-l-lg text-sm text-[hsl(var(--muted-foreground))] font-mono whitespace-nowrap">
@@ -128,7 +135,8 @@ export default function CreateLinkPage() {
           {/* Expiry Date */}
           <div>
             <label htmlFor="expiresAt" className="label">
-              Expiration Date <span className="text-[hsl(var(--muted-foreground))] font-normal">(optional)</span>
+              Expiration Date{' '}
+              <span className="text-[hsl(var(--muted-foreground))] font-normal">(optional)</span>
             </label>
             <div className="relative">
               <div className="absolute inset-y-0 left-3 flex items-center pointer-events-none">
@@ -180,7 +188,9 @@ export default function CreateLinkPage() {
               </div>
               <div>
                 <h2 className="font-semibold text-[hsl(var(--foreground))]">Link Created!</h2>
-                <p className="text-sm text-[hsl(var(--muted-foreground))]">Your short link is ready to share.</p>
+                <p className="text-sm text-[hsl(var(--muted-foreground))]">
+                  Your short link is ready to share.
+                </p>
               </div>
             </div>
 
@@ -195,23 +205,16 @@ export default function CreateLinkPage() {
               </div>
               <div>
                 <p className="text-xs text-[hsl(var(--muted-foreground))] mb-1.5">Original URL</p>
-                <p className="text-xs text-[hsl(var(--muted-foreground))] truncate px-1">{created.longUrl}</p>
+                <p className="text-xs text-[hsl(var(--muted-foreground))] truncate px-1">
+                  {created.longUrl}
+                </p>
               </div>
             </div>
 
             {/* Actions */}
             <div className="flex flex-wrap gap-2 mt-4">
-              <CopyButton
-                text={shortUrl}
-                variant="button"
-                label="Copy Link"
-                size="md"
-              />
-              <button
-                type="button"
-                onClick={() => setShowQR(true)}
-                className="btn-secondary"
-              >
+              <CopyButton text={shortUrl} variant="button" label="Copy Link" size="md" />
+              <button type="button" onClick={() => setShowQR(true)} className="btn-secondary">
                 <QrCode className="w-4 h-4" />
                 QR Code
               </button>
@@ -247,5 +250,5 @@ export default function CreateLinkPage() {
         />
       )}
     </div>
-  )
+  );
 }

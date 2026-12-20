@@ -12,7 +12,7 @@ import {
   Shield,
   Users,
 } from 'lucide-react';
-import { adminMe, clearSession } from '@/lib/api';
+import { adminMe, clearSession, getToken } from '@/lib/api';
 import {
   ActivityPanel,
   BlocklistPanel,
@@ -42,6 +42,10 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     const saved = window.localStorage.getItem('trimly_admin_tab') as TabId | null;
     if (saved && TABS.some((t) => t.id === saved)) setTab(saved);
+    if (!getToken()) {
+      router.replace('/admin/login');
+      return;
+    }
     adminMe()
       .then((me) => setEmail(me.user.email))
       .catch(() => {
@@ -62,7 +66,7 @@ export default function AdminDashboardPage() {
   return (
     <main className="min-h-screen p-4 md:p-6">
       <div className="mx-auto max-w-6xl space-y-5">
-        <header className="card flex items-center justify-between p-4">
+        <header className="card flex items-center justify-between rounded-xl p-4">
           <div className="flex items-center gap-3">
             <Shield className="h-5 w-5 text-brand-600" />
             <div>
@@ -93,12 +97,12 @@ export default function AdminDashboardPage() {
           ))}
         </nav>
 
-        {tab === 'overview' && <OverviewPanel key={refreshKey} />}
-        {tab === 'links' && <LinksPanel onChanged={() => setRefreshKey((k) => k + 1)} />}
-        {tab === 'users' && <UsersPanel me={email} />}
-        {tab === 'blocklist' && <BlocklistPanel />}
-        {tab === 'activity' && <ActivityPanel />}
-        {tab === 'system' && <SystemPanel />}
+        {email && tab === 'overview' && <OverviewPanel key={refreshKey} />}
+        {email && tab === 'links' && <LinksPanel onChanged={() => setRefreshKey((k) => k + 1)} />}
+        {email && tab === 'users' && <UsersPanel me={email} />}
+        {email && tab === 'blocklist' && <BlocklistPanel />}
+        {email && tab === 'activity' && <ActivityPanel />}
+        {email && tab === 'system' && <SystemPanel />}
       </div>
     </main>
   );

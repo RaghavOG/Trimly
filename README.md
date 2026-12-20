@@ -16,6 +16,30 @@ pnpm --filter web dev           # dashboard on :3000, admin-web on :3006
 If a host port is taken, override it for the run: `API_PORT=3011 KAFKA_PORT=9094 docker compose up -d`.
 After recreating containers run `docker compose restart nginx` (nginx resolves upstream IPs at start).
 
+## Screenshots
+
+Home page, then the dashboard, link analytics and admin panel (numbers come from a local load-test account with about 6.9k links and 471k clicks).
+
+![Home page](docs/images/home.png)
+
+| Dashboard                               | Create a link                                     |
+| --------------------------------------- | ------------------------------------------------- |
+| ![Dashboard](docs/images/dashboard.png) | ![Create link](docs/images/create-link.png)       |
+| **My links**                            | **Link analytics**                                |
+| ![My links](docs/images/my-links.png)   | ![Link analytics](docs/images/link-analytics.png) |
+
+Admin panel:
+
+| Overview                                          | Links                                               |
+| ------------------------------------------------- | --------------------------------------------------- |
+| ![Admin overview](docs/images/admin-overview.png) | ![Admin links](docs/images/admin-links.png)         |
+| **Users**                                         | **Blocklist**                                       |
+| ![Admin users](docs/images/admin-users.png)       | ![Admin blocklist](docs/images/admin-blocklist.png) |
+
+![Admin system health](docs/images/admin-system.png)
+
+Regenerate them with `pnpm screenshots` (headless Chrome; set `SHOT_EMAIL` and `SHOT_PASSWORD` to a local test account to include the dashboard and admin pages).
+
 ## Tests
 
 | Command                                                                                                                   | What it covers                                                                                                   |

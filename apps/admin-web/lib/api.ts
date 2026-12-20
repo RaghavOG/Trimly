@@ -164,6 +164,15 @@ export type AuditRow = {
   detail: string | null;
   at: string;
 };
+export type BlockRule = {
+  id: string;
+  kind: 'domain' | 'url';
+  value: string;
+  regions: string[] | null;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+};
 export type HealthReport = {
   overall: 'pass' | 'fail';
   checkedAt: string;
@@ -203,6 +212,11 @@ export const adminApi = {
       method: 'PATCH',
       body: JSON.stringify({ isAdmin }),
     }),
+  blocklist: () => apiFetch<{ items: BlockRule[] }>('/api/v1/admin/blocklist'),
+  addBlock: (b: { kind: string; value: string; regions: string; reason: string }) =>
+    apiFetch<BlockRule>('/api/v1/admin/blocklist', { method: 'POST', body: JSON.stringify(b) }),
+  removeBlock: (id: string) =>
+    apiFetch<{ ok: true }>(`/api/v1/admin/blocklist/${id}/remove`, { method: 'POST' }),
   audit: (limit = 50) => apiFetch<{ items: AuditRow[] }>(`/api/v1/admin/audit${qs({ limit })}`),
   health: () => apiFetch<HealthReport>('/api/v1/health', undefined, false),
 };

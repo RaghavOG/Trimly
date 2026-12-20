@@ -28,6 +28,11 @@ import {
   updateUserPasswordHash,
   setUserAdminByEmail,
   leaseIdBlock,
+  listBlockRules,
+  addBlockRule,
+  removeBlockRule,
+  createBlocklist,
+  isDeepLinkScheme,
   adminGetOverview,
   adminListUsers,
   adminSetUserAdmin,
@@ -276,6 +281,7 @@ function requireAuth(
   }
 }
 
+/** ADMIN_EMAILS only seeds the first admin(s); after that the database flag is the single source of truth. */
 function isAdminEmail(email: string): boolean {
   const e = email.trim().toLowerCase();
   return ADMIN_EMAILS.length > 0 && ADMIN_EMAILS.includes(e);
@@ -287,9 +293,7 @@ async function requireAdmin(
   const auth = requireAuth(req);
   if (!auth.ok) return auth;
   const user = await findUserByEmail(auth.user.email);
-  const allowedByDb = Boolean(user?.isAdmin);
-  const allowedByEnv = isAdminEmail(auth.user.email);
-  if (!allowedByDb && !allowedByEnv) {
+  if (!user?.isAdmin) {
     return { ok: false, statusCode: 403, message: 'admin access required' };
   }
   return auth;
@@ -320,12 +324,62 @@ function readJson(req: http.IncomingMessage): Promise<unknown> {
   });
 }
 
+const BLOCKED_HOSTS = new Set(
+  (process.env.BLOCKED_HOSTS ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean),
+);
+
+function isPrivateHost(h: string): boolean {
+  if (
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.local')
+  )
+    return true;
+  if (h === '[::1]' || h.startsWith('[fc') || h.startsWith('[fd') || h.startsWith('[fe80'))
+    return true;
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return (
+    a === 10 ||
+    a === 127 ||
+    a === 0 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+const blocklist = createBlocklist();
+
 async function parseLongUrl(longUrl: string) {
+  if (longUrl.length > 2048) throw new Error('too_long');
   const u = new URL(longUrl);
-  if (!['http:', 'https:'].includes(u.protocol)) {
-    throw new Error('invalid_scheme');
+  const isWeb = u.protocol === 'http:' || u.protocol === 'https:';
+  if (!isWeb) {
+    // App deep link (myapp://item/42): allowed unless the scheme can run script or read local files.
+    if (!isDeepLinkScheme(u.protocol)) throw new Error('invalid_scheme');
+    return u.toString();
   }
-  if (u.hostname.length === 0) throw new Error('invalid_host');
+  if (u.username || u.password) throw new Error('credentials_in_url');
+  const host = u.hostname.toLowerCase();
+  if (host.length === 0) throw new Error('invalid_host');
+  if (process.env.NODE_ENV === 'production' && isPrivateHost(host)) throw new Error('private_host');
+  if (BLOCKED_HOSTS.has(host) || [...BLOCKED_HOSTS].some((b) => host.endsWith(`.${b}`)))
+    throw new Error('blocked_host');
+  // Never let a short link point back at the shortener itself (redirect loops / chaining).
+  try {
+    const own = new URL(BASE_URL).hostname.toLowerCase();
+    if (host === own && own !== 'localhost') throw new Error('self_redirect');
+  } catch (e) {
+    if (e instanceof Error && e.message === 'self_redirect') throw e;
+  }
+  const hit = blocklist.check(u.toString());
+  if (hit) throw new Error('blocked_url');
   return u.toString();
 }
 
@@ -576,8 +630,12 @@ function appPageHtml() {
 }
 
 await initDb();
-if (ADMIN_BOOTSTRAP_EMAIL) {
-  await setUserAdminByEmail(ADMIN_BOOTSTRAP_EMAIL, true).catch((err) => {
+await blocklist.refresh().catch(() => {});
+blocklist.start();
+for (const seed of new Set(
+  [ADMIN_BOOTSTRAP_EMAIL.toLowerCase(), ...ADMIN_EMAILS].filter(Boolean),
+)) {
+  await setUserAdminByEmail(seed, true).catch((err) => {
     logger.warn('admin bootstrap failed', {
       err: err instanceof Error ? err.message : String(err),
     });
@@ -725,6 +783,9 @@ const server = http.createServer(async (req, res) => {
       }
       const passwordHash = await bcrypt.hash(password, 10);
       const user = await createUser({ email, passwordHash, displayName, avatarUrl });
+      if (isAdminEmail(email) || email === ADMIN_BOOTSTRAP_EMAIL.toLowerCase()) {
+        await setUserAdminByEmail(email, true).catch(() => {});
+      }
       const tokens = await issueTokenPair({ userId: user.id, email: user.email });
       const profile = await findUserById(user.id);
       await publishNotification({
@@ -1089,6 +1150,67 @@ const server = http.createServer(async (req, res) => {
       }
       if (req.method === 'GET' && url.pathname === '/api/v1/admin/timeseries') {
         return sendJson(req, res, 200, { daily: await adminClicksTimeseries(num('days', 14)) });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/v1/admin/blocklist') {
+        return sendJson(req, res, 200, { items: await listBlockRules() });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/v1/admin/blocklist') {
+        const b = (await readJson(req)) as {
+          kind?: string;
+          value?: string;
+          regions?: string[] | string;
+          reason?: string;
+        };
+        const kind = b.kind === 'url' ? 'url' : b.kind === 'domain' ? 'domain' : null;
+        let value = String(b.value ?? '')
+          .trim()
+          .toLowerCase();
+        if (kind === 'domain')
+          value = value
+            .replace(/^https?:\/\//, '')
+            .replace(/\/.*$/, '')
+            .replace(/^www\./, '');
+        if (!kind || value.length < 3 || value.length > 2048) {
+          return sendJson(req, res, 400, {
+            error: { code: 'VALIDATION_ERROR', message: 'kind (domain|url) and value required' },
+          });
+        }
+        const regionList = (
+          Array.isArray(b.regions) ? b.regions : String(b.regions ?? '').split(',')
+        )
+          .map((r) => String(r).trim().toUpperCase())
+          .filter(Boolean);
+        if (regionList.some((r) => !/^[A-Z]{2}$/.test(r))) {
+          return sendJson(req, res, 400, {
+            error: { code: 'VALIDATION_ERROR', message: 'regions must be 2-letter country codes' },
+          });
+        }
+        const rule = await addBlockRule({
+          kind,
+          value,
+          regions: regionList.length ? regionList : null,
+          reason: String(b.reason ?? '').slice(0, 300),
+          createdBy: admin.user.email,
+        });
+        await blocklist.refresh().catch(() => {});
+        await adminWriteAudit(admin.user.email, 'blocklist.add', `${kind}:${value}`);
+        return sendJson(req, res, 201, rule);
+      }
+      const blockDel = /^\/api\/v1\/admin\/blocklist\/(\d{1,18})\/remove$/.exec(url.pathname);
+      if (req.method === 'POST' && blockDel) {
+        const removed = await removeBlockRule(blockDel[1]!);
+        if (!removed) {
+          return sendJson(req, res, 404, {
+            error: { code: 'NOT_FOUND', message: 'rule not found' },
+          });
+        }
+        await blocklist.refresh().catch(() => {});
+        await adminWriteAudit(
+          admin.user.email,
+          'blocklist.remove',
+          `${removed.kind}:${removed.value}`,
+        );
+        return sendJson(req, res, 200, { ok: true });
       }
       if (req.method === 'GET' && url.pathname === '/api/v1/admin/audit') {
         return sendJson(req, res, 200, { items: await adminListAudit(num('limit', 50)) });

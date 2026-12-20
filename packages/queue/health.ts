@@ -1,10 +1,10 @@
-import { Kafka } from "kafkajs";
+import { Kafka } from 'kafkajs';
 
 function getKafkaBrokers() {
   const brokers = process.env.KAFKA_BROKERS;
   if (!brokers) return null;
   return brokers
-    .split(",")
+    .split(',')
     .map((x) => x.trim())
     .filter(Boolean);
 }
@@ -16,7 +16,7 @@ export async function pingKafka(): Promise<{ ok: boolean; skipped: boolean; erro
     return { ok: true, skipped: true };
   }
   const kafka = new Kafka({
-    clientId: "trimly-kafka-ping",
+    clientId: 'trimly-kafka-ping',
     brokers,
   });
   const admin = kafka.admin();

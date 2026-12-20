@@ -63,6 +63,9 @@ services:
       dockerfile: ./apps/redirect-service/Dockerfile
     environment:
       PORT: 3002
+      KAFKA_SPILL_DIR: /var/spool/trimly
+      KAFKA_SPILL: ${KAFKA_SPILL:-on}
+      KAFKA_SPILL_MAX_BYTES: ${KAFKA_SPILL_MAX_BYTES:-268435456}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       POSTGRES_URL: ${POSTGRES_URL:-postgres://postgres:postgres@postgres:5432/trimly}
       KAFKA_BROKERS: ${KAFKA_BROKERS:-kafka:9092}
@@ -74,6 +77,8 @@ services:
       REDIRECT_NEG_TTL_SEC: ${REDIRECT_NEG_TTL_SEC:-30}
       PG_POOL_MAX: ${REDIRECT_PG_POOL_MAX:-8}
       NODE_ENV: ${NODE_ENV:-development}
+    volumes:
+      - click_spill:/var/spool/trimly
     ports:
       - '${REDIRECT_PORT:-3002}:3002'
     depends_on:
@@ -259,5 +264,6 @@ services:
       - redirect-service
 
 volumes:
+  click_spill:
   postgres_data:
   redis_data:

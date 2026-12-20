@@ -9,7 +9,13 @@ import {
   TtlLru,
   createSingleflight,
 } from '@trimly/cache';
-import { initDb, getUrlMappingForRedirect, pingDb } from '@trimly/db';
+import {
+  initDb,
+  getUrlMappingForRedirect,
+  pingDb,
+  createBlocklist,
+  isAllowedRedirectProtocol,
+} from '@trimly/db';
 import { publishClick, flushClicks } from '@trimly/queue';
 import { pingKafka } from '@trimly/queue/health';
 
@@ -98,6 +104,9 @@ async function redirectLookup(shortCode: string): Promise<{ longUrl: string }> {
 
 // Initialize DB schema on boot (smoke test convenience).
 await initDb();
+const blocklist = createBlocklist();
+await blocklist.refresh().catch(() => {});
+blocklist.start();
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -173,11 +182,18 @@ const server = http.createServer(async (req, res) => {
     // Validate scheme before emitting Location header (defense in depth).
     try {
       const parsed = new URL(longUrl);
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      if (!isAllowedRedirectProtocol(parsed.protocol)) {
         return sendText(res, 400, 'invalid redirect target');
       }
     } catch {
       return sendText(res, 400, 'invalid redirect target');
+    }
+
+    // Takedowns: global rules, or rules limited to the visitor's country (CDN-provided header).
+    const country = String(req.headers['cf-ipcountry'] ?? req.headers['x-country-code'] ?? '');
+    const blocked = blocklist.check(longUrl, country || undefined);
+    if (blocked) {
+      return sendText(res, 451, 'This link has been blocked.');
     }
 
     // Fire-and-forget analytics publishing with unique eventId for idempotency.

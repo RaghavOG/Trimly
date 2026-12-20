@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Activity,
+  Ban,
   BarChart3,
   HeartPulse,
   Link as LinkIcon,
@@ -14,6 +15,7 @@ import {
 import { adminMe, clearSession } from '@/lib/api';
 import {
   ActivityPanel,
+  BlocklistPanel,
   LinksPanel,
   OverviewPanel,
   SystemPanel,
@@ -25,6 +27,7 @@ const TABS = [
   { id: 'overview', label: 'Overview', icon: BarChart3 },
   { id: 'links', label: 'Links', icon: LinkIcon },
   { id: 'users', label: 'Users', icon: Users },
+  { id: 'blocklist', label: 'Blocklist', icon: Ban },
   { id: 'activity', label: 'Activity', icon: Activity },
   { id: 'system', label: 'System', icon: HeartPulse },
 ] as const;
@@ -93,6 +96,7 @@ export default function AdminDashboardPage() {
         {tab === 'overview' && <OverviewPanel key={refreshKey} />}
         {tab === 'links' && <LinksPanel onChanged={() => setRefreshKey((k) => k + 1)} />}
         {tab === 'users' && <UsersPanel me={email} />}
+        {tab === 'blocklist' && <BlocklistPanel />}
         {tab === 'activity' && <ActivityPanel />}
         {tab === 'system' && <SystemPanel />}
       </div>

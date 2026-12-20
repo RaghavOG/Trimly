@@ -8,6 +8,7 @@ import {
   type AdminOverview,
   type AdminUser,
   type AuditRow,
+  type BlockRule,
   type HealthReport,
   type LinkStatus,
   type TopLink,
@@ -436,6 +437,123 @@ export function SystemPanel() {
           Checked {timeAgo(h.checkedAt)} · refreshes every 10s
         </p>
       ) : null}
+    </div>
+  );
+}
+
+export function BlocklistPanel() {
+  const [rules, setRules] = useState<BlockRule[]>([]);
+  const [kind, setKind] = useState('domain');
+  const [value, setValue] = useState('');
+  const [regions, setRegions] = useState('');
+  const [reason, setReason] = useState('');
+  const [err, setErr] = useState('');
+
+  const load = useCallback(() => {
+    adminApi
+      .blocklist()
+      .then((d) => setRules(d.items))
+      .catch((e) => setErr(e instanceof Error ? e.message : 'Failed to load'));
+  }, []);
+  useEffect(load, [load]);
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    setErr('');
+    try {
+      await adminApi.addBlock({ kind, value, regions, reason });
+      setValue('');
+      setRegions('');
+      setReason('');
+      load();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : 'Could not add rule');
+    }
+  }
+  async function remove(r: BlockRule) {
+    if (!window.confirm(`Unblock ${r.value}?`)) return;
+    await adminApi
+      .removeBlock(r.id)
+      .catch((e2) => setErr(e2 instanceof Error ? e2.message : 'Failed'));
+    load();
+  }
+
+  return (
+    <div className="space-y-5">
+      <form onSubmit={add} className="card grid gap-3 p-5 md:grid-cols-[8rem_1fr_12rem_1fr_auto]">
+        <select className="input" value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="domain">Domain</option>
+          <option value="url">URL prefix</option>
+        </select>
+        <input
+          className="input"
+          required
+          placeholder={kind === 'domain' ? 'bad-site.com' : 'https://site.com/path'}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
+        <input
+          className="input"
+          placeholder="Regions e.g. IN,DE (blank = worldwide)"
+          value={regions}
+          onChange={(e) => setRegions(e.target.value)}
+        />
+        <input
+          className="input"
+          placeholder="Reason"
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+        <button className="btn-primary" type="submit">
+          Block
+        </button>
+      </form>
+      {err ? <p className="text-sm text-red-400">{err}</p> : null}
+      <div className="card p-5">
+        <p className={`mb-3 text-xs ${muted}`}>
+          Blocked destinations stop working for existing and new links within ~30 seconds. Region
+          rules use the visitor&apos;s country from the CDN.
+        </p>
+        <table className="w-full text-sm">
+          <thead className={`text-left text-xs uppercase ${muted}`}>
+            <tr>
+              <th className="pb-2">Type</th>
+              <th className="pb-2">Blocked</th>
+              <th className="pb-2">Where</th>
+              <th className="pb-2">Reason</th>
+              <th className="pb-2">Added</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rules.map((r) => (
+              <tr key={r.id} className="border-t border-[hsl(var(--border))]">
+                <td className="py-2">
+                  <Badge tone="neutral">{r.kind}</Badge>
+                </td>
+                <td className="max-w-[18rem] truncate py-2 font-mono">{r.value}</td>
+                <td className="py-2">
+                  {r.regions ? r.regions.join(', ') : <Badge tone="bad">worldwide</Badge>}
+                </td>
+                <td className={`py-2 ${muted}`}>{r.reason || '—'}</td>
+                <td className={`py-2 ${muted}`}>{timeAgo(r.createdAt)}</td>
+                <td className="py-2 text-right">
+                  <button className="btn-secondary" onClick={() => remove(r)}>
+                    Unblock
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {rules.length === 0 ? (
+              <tr>
+                <td colSpan={6} className={`py-8 text-center ${muted}`}>
+                  Nothing blocked.
+                </td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

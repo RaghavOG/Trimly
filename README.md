@@ -91,4 +91,5 @@ Storage check: at about 100 bytes per event, 10^12 events is about 100 TB/month 
 
 - [Case studies, ID-generation math, benchmarks and findings](docs/11_URL_SHORTENER_CASE_STUDIES_AND_PAPER.md)
 - [Production setup and migrating an existing shortener onto Trimly](docs/12_PRODUCTION_SETUP_AND_MIGRATION.md)
+- [Known issues and roadmap](docs/13_KNOWN_ISSUES_AND_ROADMAP.md)
 - [AWS production setup](docs/10_AWS_PRODUCTION_SETUP.md), [HLD](docs/02_HLD.md), [LLD](docs/03_LLD.md), [API](docs/04_API.md), [runbook](docs/08_RUNBOOK.md)
